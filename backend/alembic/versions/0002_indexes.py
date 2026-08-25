@@ -1,7 +1,7 @@
 """0002 indexes
 
-Adds query-supporting indexes. Each index is justified by a real query in
-``backend/docs/query_plans.md``.
+Adds query-supporting indexes: session leaderboard lookups, per-driver lap
+pace, pit-lap filtering, recent-events ordering, and season standings sort.
 
 Note: ``events(season_id, round)`` is intentionally NOT created here — the
 ``uq_events_season_round`` unique constraint from migration 0001 already

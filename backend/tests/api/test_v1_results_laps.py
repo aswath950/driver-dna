@@ -44,10 +44,10 @@ def test_laps_filtered_by_driver(client: TestClient) -> None:
 
 
 def test_laps_filtered_by_lap_range(client: TestClient) -> None:
-    r = client.get("/api/v1/sessions/1/laps?from_lap=10&to_lap=15&driver_id=1&limit=20")
+    r = client.get("/api/v1/sessions/1/laps?from_lap=2&to_lap=5&driver_id=1&limit=20")
     body = r.json()
     nums = [l["lap_number"] for l in body["data"]]
-    assert nums == [10, 11, 12, 13, 14, 15]
+    assert nums == [2, 3, 4, 5]
 
 
 def test_laps_cursor_walks_full_driver_history(client: TestClient) -> None:

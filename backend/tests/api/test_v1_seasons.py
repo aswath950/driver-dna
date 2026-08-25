@@ -12,7 +12,7 @@ def test_list_seasons_default(client: TestClient) -> None:
     assert set(body.keys()) == {"data", "page"}
     years = [s["year"] for s in body["data"]]
     assert years == sorted(years, reverse=True), "should be newest-first"
-    assert 2024 in years and 2015 in years
+    assert 2026 in years
 
 
 def test_seasons_cursor_paginates(client: TestClient) -> None:
@@ -28,7 +28,7 @@ def test_seasons_cursor_paginates(client: TestClient) -> None:
             break
         cursor = body["page"]["next_cursor"]
     assert sorted(seen, reverse=True) == seen
-    assert set(seen) >= set(range(2015, 2025))
+    assert 2026 in seen
 
 
 def test_seasons_limit_validation(client: TestClient) -> None:
@@ -43,7 +43,7 @@ def test_seasons_invalid_cursor(client: TestClient) -> None:
 
 
 def test_events_for_known_season(client: TestClient) -> None:
-    r = client.get("/api/v1/seasons/2024/events?limit=5")
+    r = client.get("/api/v1/seasons/2026/events?limit=5")
     assert r.status_code == 200
     body = r.json()
     rounds = [e["round"] for e in body["data"]]

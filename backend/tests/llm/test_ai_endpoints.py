@@ -45,7 +45,7 @@ def test_style_analyst_high_confidence_skips_revision(
     before = _audit_count("style_analyst")
     r = client.post(
         "/api/v1/ai/style-analyst",
-        json={"driver_id": 1, "season": 2024},
+        json={"driver_id": 1, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -66,7 +66,7 @@ def test_style_analyst_low_confidence_triggers_revise(
     before = _audit_count("style_analyst")
     r = client.post(
         "/api/v1/ai/style-analyst",
-        json={"driver_id": 1, "season": 2024},
+        json={"driver_id": 1, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -78,7 +78,7 @@ def test_style_analyst_low_confidence_triggers_revise(
 def test_style_analyst_unknown_driver(client: TestClient, openai_queue: list) -> None:
     r = client.post(
         "/api/v1/ai/style-analyst",
-        json={"driver_id": 999999, "season": 2024},
+        json={"driver_id": 999999, "season": 2026},
     )
     assert r.status_code == 404
     assert "driver" in r.json()["detail"]
@@ -93,7 +93,7 @@ def test_dna_match_returns_top_two(client: TestClient, openai_queue: list) -> No
     enqueue_text(openai_queue, "VER's style matches profile A and B.")
     r = client.post(
         "/api/v1/ai/dna-match",
-        json={"driver_id": 1, "season": 2024},
+        json={"driver_id": 1, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -120,7 +120,7 @@ def test_report_card_happy(client: TestClient, openai_queue: list) -> None:
     })
     r = client.post(
         "/api/v1/ai/report-card",
-        json={"driver_id": 1, "season": 2024},
+        json={"driver_id": 1, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -141,7 +141,7 @@ def test_report_card_schema_violation_returns_4xx(
     })
     r = client.post(
         "/api/v1/ai/report-card",
-        json={"driver_id": 1, "season": 2024},
+        json={"driver_id": 1, "season": 2026},
     )
     # Schema-violation is surfaced as a structured error (we raise NotFoundError
     # with a descriptive type for now; refinement to ValidationError is fine

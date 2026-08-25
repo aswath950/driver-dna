@@ -1,7 +1,9 @@
 """Shared ETL fixtures.
 
 Each test gets a fully-truncated database so row counts are deterministic.
-Uses the same Postgres instance as the rest of the suite (settings.DATABASE_URL_SYNC).
+Runs against the dedicated test database the root conftest redirects
+``settings.DATABASE_URL_SYNC`` to — never the development one. ``clean_db``
+re-checks that before issuing its TRUNCATE.
 """
 
 from __future__ import annotations
@@ -42,7 +44,19 @@ def engine() -> sa.Engine:
 @pytest.fixture()
 def clean_db(engine: sa.Engine) -> Iterator[sa.Engine]:
     """TRUNCATE all 10 tables before AND after each ETL test so they're
-    isolated from each other and from the seed data Phase 3 loaded."""
+    isolated from each other and from any data a previous package hydrated.
+
+    The name check is deliberate belt-and-braces. The root conftest already
+    repoints settings at the test database, but this is the fixture that would
+    destroy a developer's hydrated race data if that ever regressed, so it
+    refuses to run anywhere that isn't a ``_test`` database.
+    """
+    db_name = engine.url.database or ""
+    if not db_name.endswith("_test"):
+        raise RuntimeError(
+            f"clean_db refuses to TRUNCATE {db_name!r} — it is not a test database. "
+            "The root conftest should have redirected settings.DATABASE_URL_SYNC."
+        )
     stmt = sa.text(
         "TRUNCATE " + ", ".join(_TABLES_IN_FK_ORDER) + " RESTART IDENTITY CASCADE"
     )
