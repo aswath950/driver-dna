@@ -29,6 +29,9 @@ export type StyleAnalystResponse = components["schemas"]["StyleAnalystResponse"]
 export type DNAMatchResponse = components["schemas"]["DNAMatchResponse"];
 export type ReportCardResponse = components["schemas"]["ReportCardResponse"];
 export type XAIExplainResponse = components["schemas"]["XAIExplainResponse"];
+export type FeaturedOut = components["schemas"]["FeaturedOut"];
+export type FeaturedSessionOut = components["schemas"]["FeaturedSessionOut"];
+export type FeaturedStatsOut = components["schemas"]["FeaturedStatsOut"];
 
 // Page<T> is emitted per-instantiation (Page_SeasonOut_, etc.). Define a
 // shared shape so call sites can stay generic.
@@ -97,6 +100,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 // ---------- Reads ----------
 
 export const apiServer = {
+  // Landing page: the best demo-ready session to deep-link into, plus headline
+  // dataset counts, in one round-trip. Never 404s — `session` is null when
+  // nothing is hydrated yet.
+  getFeatured: () => request<FeaturedOut>("/api/v1/featured"),
+
   listSeasons: (limit = 20) =>
     request<Page<SeasonOut>>(`/api/v1/seasons?limit=${limit}`),
 

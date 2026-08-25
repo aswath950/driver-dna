@@ -106,6 +106,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{session_id}/teams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Distinct teams participating in a session. */
+        get: operations["list_session_teams_api_v1_sessions__session_id__teams_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drivers": {
         parameters: {
             query?: never;
@@ -149,6 +166,32 @@ export interface paths {
         };
         /** Driver standings for one season (ordered by points DESC). */
         get: operations["get_standings_api_v1_standings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/featured": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Best demo-ready session to deep-link into, plus dataset headline stats.
+         * @description Never 404s.
+         *
+         *     On a database with nothing hydrated, ``session`` is null and every stat is
+         *     zero, so the landing page renders an honest empty state instead of an error.
+         *
+         *     The two queries run sequentially rather than gathered: one AsyncSession is
+         *     one connection and cannot multiplex concurrent statements.
+         */
+        get: operations["get_featured_api_v1_featured_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -232,8 +275,76 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Compare two drivers' fastest-lap telemetry (Speed/Throttle/Brake). */
+        /** Compare two drivers' fastest-lap telemetry (Speed/Throttle/Brake/RPM/nGear/DRS/TimeDelta/SpeedTimeDelta). */
         get: operations["compare_api_v1_sessions__session_id__compare_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/compare/sectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Compare two drivers' fastest-lap sector times (S1/S2/S3) from the DB. */
+        get: operations["compare_sectors_api_v1_sessions__session_id__compare_sectors_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/compare/track-map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Compare two drivers' fastest-lap track positions (x/y). */
+        get: operations["compare_track_map_api_v1_sessions__session_id__compare_track_map_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/sector-times": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Compare two drivers' fastest-lap sector times (S1/S2/S3). */
+        get: operations["sector_times_api_v1_sessions__session_id__sector_times_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/corner-performance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Team-vs-team corner performance broken down by slow / medium / high speed corners. */
+        get: operations["corner_performance_api_v1_sessions__session_id__corner_performance_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -379,6 +490,125 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pipeline/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dataset and training stats from the DB. */
+        get: operations["pipeline_stats_api_v1_pipeline_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/model-metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Latest model accuracy metrics from models/metrics.json. */
+        get: operations["model_metrics_api_v1_pipeline_model_metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/gp-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Grand Prix names for a year from OpenF1. */
+        get: operations["gp_schedule_api_v1_pipeline_gp_schedule_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/hydrate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Hydrate one session from OpenF1 (SSE stream). */
+        get: operations["hydrate_api_v1_pipeline_hydrate_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/fetch-telemetry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download and cache all car telemetry for a session (SSE stream). */
+        get: operations["fetch_telemetry_api_v1_pipeline_fetch_telemetry_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/telemetry-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check whether a session's telemetry is cached. */
+        get: operations["telemetry_status_api_v1_pipeline_telemetry_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipeline/train": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run model training (SSE stream). */
+        get: operations["train_api_v1_pipeline_train_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/_ping": {
         parameters: {
             query?: never;
@@ -515,6 +745,13 @@ export interface components {
          * @enum {string}
          */
         AnalysisKind: "radar" | "report_card" | "race_chat" | "xai" | "dna_match";
+        /** ClassSummary */
+        ClassSummary: {
+            /** Corner Count */
+            corner_count: number;
+            team_a: components["schemas"]["CornerMetrics"];
+            team_b: components["schemas"]["CornerMetrics"];
+        };
         /** CompareDriverTrace */
         CompareDriverTrace: {
             /** Driver Id */
@@ -538,7 +775,7 @@ export interface components {
              * Channel
              * @enum {string}
              */
-            channel: "Speed" | "Throttle" | "Brake";
+            channel: "Speed" | "Throttle" | "Brake" | "RPM" | "nGear" | "DRS" | "TimeDelta" | "SpeedTimeDelta" | "TrackMap" | "SectorTimes";
             driver_a: components["schemas"]["CompareDriverTrace"];
             driver_b: components["schemas"]["CompareDriverTrace"];
             /** Figure Json */
@@ -549,6 +786,40 @@ export interface components {
          * @enum {string}
          */
         CompoundType: "SOFT" | "MEDIUM" | "HARD" | "INTERMEDIATE" | "WET" | "UNKNOWN";
+        /** CornerMetrics */
+        CornerMetrics: {
+            /** V Min */
+            v_min: number;
+            /** Exit Speed */
+            exit_speed: number;
+            /** Throttle Dist Frac */
+            throttle_dist_frac: number;
+            /** Brake Point Frac */
+            brake_point_frac: number;
+        };
+        /** CornerPerformancePayload */
+        CornerPerformancePayload: {
+            /** Session Id */
+            session_id: number;
+            team_a: components["schemas"]["TeamInfo"];
+            team_b: components["schemas"]["TeamInfo"];
+            /** Corners */
+            corners: components["schemas"]["SingleCorner"][];
+            /** Summary */
+            summary: {
+                [key: string]: components["schemas"]["ClassSummary"];
+            };
+            /** V Min Figure */
+            v_min_figure: string;
+            /** Class Summary Figure */
+            class_summary_figure: string;
+            /** Track Map Figure */
+            track_map_figure: string;
+            /** Straight Map Figure */
+            straight_map_figure: string;
+            /** Hybrid Map Figure */
+            hybrid_map_figure: string;
+        };
         /** DNAMatchMatchOut */
         DNAMatchMatchOut: {
             /** Name */
@@ -688,6 +959,59 @@ export interface components {
             percentile: number;
             /** Shap */
             shap: number;
+        };
+        /**
+         * FeaturedOut
+         * @description ``session`` is null on a database with nothing hydrated yet.
+         */
+        FeaturedOut: {
+            session?: components["schemas"]["FeaturedSessionOut"] | null;
+            stats: components["schemas"]["FeaturedStatsOut"];
+        };
+        /**
+         * FeaturedSessionOut
+         * @description The single best demo-ready session to deep-link a visitor into.
+         */
+        FeaturedSessionOut: {
+            /** Session Id */
+            session_id: number;
+            type: components["schemas"]["SessionType"];
+            /** Date Start */
+            date_start?: string | null;
+            /** Event Id */
+            event_id: number;
+            /** Event Name */
+            event_name: string;
+            /** Round */
+            round: number;
+            /** Season Year */
+            season_year: number;
+            /** Circuit Name */
+            circuit_name: string;
+            /** Circuit Country */
+            circuit_country?: string | null;
+            /** Has Telemetry */
+            has_telemetry: boolean;
+            /** Lap Count */
+            lap_count: number;
+            /** Driver Count */
+            driver_count: number;
+        };
+        /**
+         * FeaturedStatsOut
+         * @description Headline dataset counts for the landing page.
+         */
+        FeaturedStatsOut: {
+            /** Sessions With Lap Data */
+            sessions_with_lap_data: number;
+            /** Total Laps */
+            total_laps: number;
+            /** Drivers */
+            drivers: number;
+            /** Sessions With Telemetry */
+            sessions_with_telemetry: number;
+            /** Latest Season Year */
+            latest_season_year?: number | null;
         };
         /** GapRow */
         GapRow: {
@@ -882,6 +1206,32 @@ export interface components {
             /** Year */
             year: number;
         };
+        /** SectorDriverSplits */
+        SectorDriverSplits: {
+            /** Driver Id */
+            driver_id: number;
+            /** Code */
+            code: string;
+            /** Lap Number */
+            lap_number?: number | null;
+            /** Lap Time Ms */
+            lap_time_ms?: number | null;
+            /** Sector1 Ms */
+            sector1_ms?: number | null;
+            /** Sector2 Ms */
+            sector2_ms?: number | null;
+            /** Sector3 Ms */
+            sector3_ms?: number | null;
+        };
+        /** SectorTimesPayload */
+        SectorTimesPayload: {
+            /** Session Id */
+            session_id: number;
+            driver_a: components["schemas"]["SectorDriverSplits"];
+            driver_b: components["schemas"]["SectorDriverSplits"];
+            /** Figure Json */
+            figure_json: string;
+        };
         /** SessionOut */
         SessionOut: {
             /** Id */
@@ -894,11 +1244,36 @@ export interface components {
             /** Openf1 Session Key */
             openf1_session_key?: number | null;
         };
+        /** SessionTeamOut */
+        SessionTeamOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Color Hex */
+            color_hex?: string | null;
+        };
         /**
          * SessionType
          * @enum {string}
          */
         SessionType: "FP1" | "FP2" | "FP3" | "Q" | "SQ" | "S" | "R";
+        /** SingleCorner */
+        SingleCorner: {
+            /** Corner Number */
+            corner_number: number;
+            /**
+             * Corner Class
+             * @enum {string}
+             */
+            corner_class: "slow" | "medium" | "high";
+            /** Apex Fraction */
+            apex_fraction: number;
+            /** Ref Speed Kmh */
+            ref_speed_kmh: number;
+            team_a: components["schemas"]["CornerMetrics"];
+            team_b: components["schemas"]["CornerMetrics"];
+        };
         /** StandingRowOut */
         StandingRowOut: {
             /** Position */
@@ -936,6 +1311,15 @@ export interface components {
             /** Rounds */
             rounds: number;
         };
+        /** TeamInfo */
+        TeamInfo: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Color Hex */
+            color_hex: string;
+        };
         /** TeamOut */
         TeamOut: {
             /** Id */
@@ -944,6 +1328,26 @@ export interface components {
             name: string;
             /** Color Hex */
             color_hex?: string | null;
+        };
+        /** TrackMapDriverTrace */
+        TrackMapDriverTrace: {
+            /** Driver Id */
+            driver_id: number;
+            /** Code */
+            code: string;
+        };
+        /** TrackMapPayload */
+        TrackMapPayload: {
+            /** Session Id */
+            session_id: number;
+            driver_a: components["schemas"]["TrackMapDriverTrace"];
+            driver_b: components["schemas"]["TrackMapDriverTrace"];
+            /** Circuit X */
+            circuit_x: number[];
+            /** Circuit Y */
+            circuit_y: number[];
+            /** Figure Json */
+            figure_json: string;
         };
         /** UndercutEvent */
         UndercutEvent: {
@@ -1366,6 +1770,64 @@ export interface operations {
             };
         };
     };
+    list_session_teams_api_v1_sessions__session_id__teams_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTeamOut"][];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_drivers_api_v1_drivers_get: {
         parameters: {
             query?: {
@@ -1511,6 +1973,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StandingRowOut"][];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_featured_api_v1_featured_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeaturedOut"];
                 };
             };
             /** @description Bad Request */
@@ -1829,8 +2347,8 @@ export interface operations {
                 driver_a: number;
                 /** @description Driver B internal id. */
                 driver_b: number;
-                /** @description Channel to compare. v1 supports Speed/Throttle/Brake; TimeDelta + TrackMap are deferred to Phase 11+. */
-                channel?: "Speed" | "Throttle" | "Brake";
+                /** @description Telemetry channel. Car-data channels: Speed, Throttle, Brake, RPM, nGear, DRS. TimeDelta derives cumulative time difference from Speed traces. SpeedTimeDelta stacks the Speed and TimeDelta views on a shared lap axis. For SectorTimes use /compare/sectors; for TrackMap use /compare/track-map. */
+                channel?: "Speed" | "Throttle" | "Brake" | "RPM" | "nGear" | "DRS" | "TimeDelta" | "SpeedTimeDelta";
             };
             header?: never;
             path: {
@@ -1847,6 +2365,294 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComparePayload"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    compare_sectors_api_v1_sessions__session_id__compare_sectors_get: {
+        parameters: {
+            query: {
+                /** @description Driver A internal id. */
+                driver_a: number;
+                /** @description Driver B internal id. */
+                driver_b: number;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SectorTimesPayload"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    compare_track_map_api_v1_sessions__session_id__compare_track_map_get: {
+        parameters: {
+            query: {
+                /** @description Driver A internal id. */
+                driver_a: number;
+                /** @description Driver B internal id. */
+                driver_b: number;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackMapPayload"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sector_times_api_v1_sessions__session_id__sector_times_get: {
+        parameters: {
+            query: {
+                /** @description Driver A internal id. */
+                driver_a: number;
+                /** @description Driver B internal id. */
+                driver_b: number;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SectorTimesPayload"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    corner_performance_api_v1_sessions__session_id__corner_performance_get: {
+        parameters: {
+            query: {
+                /** @description Team A internal id. */
+                team_a: number;
+                /** @description Team B internal id. */
+                team_b: number;
+            };
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CornerPerformancePayload"];
                 };
             };
             /** @description Bad Request */
@@ -2454,6 +3260,422 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pipeline_stats_api_v1_pipeline_stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    model_metrics_api_v1_pipeline_model_metrics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    gp_schedule_api_v1_pipeline_gp_schedule_get: {
+        parameters: {
+            query: {
+                /** @description Season year, e.g. 2024. */
+                year: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hydrate_api_v1_pipeline_hydrate_get: {
+        parameters: {
+            query: {
+                /** @description Season year, e.g. 2024. */
+                year: number;
+                /** @description Grand Prix name, e.g. 'Italian Grand Prix'. */
+                gp: string;
+                /** @description Session type (R/Q/FP1/FP2/FP3). Omit to hydrate all sessions in the weekend. */
+                session?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fetch_telemetry_api_v1_pipeline_fetch_telemetry_get: {
+        parameters: {
+            query: {
+                /** @description Database session ID, e.g. 73. */
+                session_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    telemetry_status_api_v1_pipeline_telemetry_status_get: {
+        parameters: {
+            query: {
+                /** @description Database session ID. */
+                session_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    train_api_v1_pipeline_train_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Bad Request */
             400: {
