@@ -11,6 +11,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.core.config import settings
+from tests.db_setup import unreachable_message
 
 EXPECTED_TABLES = {
     "seasons",
@@ -38,7 +39,7 @@ def engine() -> sa.Engine:
         with eng.connect():
             pass
     except sa.exc.OperationalError as e:
-        pytest.skip(f"Postgres not reachable: {e}")
+        pytest.fail(unreachable_message(settings.DATABASE_URL_SYNC, e), pytrace=False)
     return eng
 
 

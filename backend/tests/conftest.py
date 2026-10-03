@@ -25,6 +25,7 @@ from tests.db_setup import (
     ensure_database_exists,
     migrate_to_head,
     redirect_settings_to_test_database,
+    unreachable_message,
 )
 
 # MUST run before the `tests.api.conftest` import below, which pulls in
@@ -44,6 +45,11 @@ def _test_database() -> Iterator[None]:
     try:
         ensure_database_exists(TEST_DATABASE_URL_SYNC)
     except sa.exc.OperationalError as e:
-        pytest.skip(f"Postgres not reachable: {e}")
+        # Exit, never skip: a skipped session-scoped fixture skips every test
+        # in the suite and pytest still exits 0.
+        pytest.exit(
+            unreachable_message(TEST_DATABASE_URL_SYNC, e, via_maintenance_db=True),
+            returncode=pytest.ExitCode.USAGE_ERROR,
+        )
     migrate_to_head()
     yield

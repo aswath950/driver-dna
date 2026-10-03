@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from tests.db_setup import unreachable_message
 
 _TABLES_IN_FK_ORDER = [
     "driver_stats",
@@ -37,7 +38,7 @@ def engine() -> sa.Engine:
         with eng.connect():
             pass
     except sa.exc.OperationalError as e:
-        pytest.skip(f"Postgres not reachable: {e}")
+        pytest.fail(unreachable_message(settings.DATABASE_URL_SYNC, e), pytrace=False)
     return eng
 
 
