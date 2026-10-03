@@ -548,10 +548,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Hydrate one session from OpenF1 (SSE stream). */
-        get: operations["hydrate_api_v1_pipeline_hydrate_get"];
+        get?: never;
         put?: never;
-        post?: never;
+        /** Hydrate one session from OpenF1 (SSE stream). Admin only. */
+        post: operations["hydrate_api_v1_pipeline_hydrate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -565,10 +565,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Download and cache all car telemetry for a session (SSE stream). */
-        get: operations["fetch_telemetry_api_v1_pipeline_fetch_telemetry_get"];
+        get?: never;
         put?: never;
-        post?: never;
+        /** Download and cache all car telemetry for a session (SSE stream). Admin only. */
+        post: operations["fetch_telemetry_api_v1_pipeline_fetch_telemetry_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -599,10 +599,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Run model training (SSE stream). */
-        get: operations["train_api_v1_pipeline_train_get"];
+        get?: never;
         put?: never;
-        post?: never;
+        /** Run model training (SSE stream). Admin only. */
+        post: operations["train_api_v1_pipeline_train_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2751,6 +2751,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Per-client AI rate limit exceeded. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Internal Server Error */
             500: {
                 headers: {
@@ -2813,6 +2822,15 @@ export interface operations {
             };
             /** @description Unprocessable Content */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Per-client AI rate limit exceeded. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2889,6 +2907,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Per-client AI rate limit exceeded. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Internal Server Error */
             500: {
                 headers: {
@@ -2951,6 +2978,15 @@ export interface operations {
             };
             /** @description Unprocessable Content */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Per-client AI rate limit exceeded. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3021,6 +3057,15 @@ export interface operations {
             };
             /** @description Unprocessable Content */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Per-client AI rate limit exceeded. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3476,17 +3521,19 @@ export interface operations {
             };
         };
     };
-    hydrate_api_v1_pipeline_hydrate_get: {
+    hydrate_api_v1_pipeline_hydrate_post: {
         parameters: {
             query: {
-                /** @description Season year, e.g. 2024. */
+                /** @description Season year, e.g. 2026. */
                 year: number;
                 /** @description Grand Prix name, e.g. 'Italian Grand Prix'. */
                 gp: string;
-                /** @description Session type (R/Q/FP1/FP2/FP3). Omit to hydrate all sessions in the weekend. */
-                session?: string | null;
+                /** @description Session type. Omit to hydrate every session in the weekend. */
+                session?: components["schemas"]["SessionType"] | null;
             };
-            header?: never;
+            header?: {
+                "x-admin-token"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3510,8 +3557,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not Found */
+            /** @description Missing or wrong X-Admin-Token header. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Pipeline jobs are disabled (PIPELINE_ADMIN_TOKEN is not set). */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Another pipeline job is already running. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3539,13 +3604,15 @@ export interface operations {
             };
         };
     };
-    fetch_telemetry_api_v1_pipeline_fetch_telemetry_get: {
+    fetch_telemetry_api_v1_pipeline_fetch_telemetry_post: {
         parameters: {
             query: {
                 /** @description Database session ID, e.g. 73. */
                 session_id: number;
             };
-            header?: never;
+            header?: {
+                "x-admin-token"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3569,8 +3636,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not Found */
+            /** @description Missing or wrong X-Admin-Token header. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Pipeline jobs are disabled (PIPELINE_ADMIN_TOKEN is not set). */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Another pipeline job is already running. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3659,10 +3744,12 @@ export interface operations {
             };
         };
     };
-    train_api_v1_pipeline_train_get: {
+    train_api_v1_pipeline_train_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "x-admin-token"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3686,8 +3773,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not Found */
+            /** @description Missing or wrong X-Admin-Token header. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Pipeline jobs are disabled (PIPELINE_ADMIN_TOKEN is not set). */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Another pipeline job is already running. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

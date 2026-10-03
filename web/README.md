@@ -18,6 +18,15 @@ The landing page is a server component that fetches the backend's `/healthz`.
 If the backend isn't running, you'll see an error string — start the backend
 first (see `backend/README.md`).
 
+## Pipeline admin token
+
+The `/pipeline` page's Hydrate, Fetch Telemetry and Train buttons call backend
+routes that spawn ETL/training jobs, so the backend only enables them when
+`PIPELINE_ADMIN_TOKEN` is set (see `backend/.env.example`). Paste that token into
+the page's **Admin token** field; it is sent as the `X-Admin-Token` header and
+kept in `sessionStorage` for the current tab only — never in the bundle or an env
+var. Leaving the page while a job runs stops the job (the browser warns first).
+
 ## Feature toggles
 
 Each top-level feature has its own server-side boolean env var — an operator
@@ -69,4 +78,4 @@ Added in Phase 11:
 - `/radar/[sessionId]` — Driver Radar
 - `/mystery-driver` — Mystery Driver (ML + XAI)
 - `/race/[sessionId]` — Race Dashboard (charts + chat)
-- `/pipeline` — link to legacy Streamlit
+- `/pipeline` — Pipeline admin: hydrate, fetch telemetry, train

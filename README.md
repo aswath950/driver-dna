@@ -155,7 +155,8 @@ Then in the browser:
 - `http://localhost:3000/race` — Race Dashboard: select a year, pick a GP, pick a
   session, click Load
 - `http://localhost:3000/pipeline` — Pipeline admin: Download Dataset, Fetch
-  Telemetry, Train
+  Telemetry, Train (set `PIPELINE_ADMIN_TOKEN` in `backend/.env`, then paste it
+  into the page's Admin token field)
 
 #### (Optional) Terminal 4 — legacy Streamlit
 
@@ -219,7 +220,10 @@ make monitoring-down # stop the metrics stack
 | `backend/.env` | `OPENF1_BASE_URL` | `https://api.openf1.org/v1` | Rarely changed |
 | `backend/.env` | `CORS_ORIGINS` | `http://localhost:3000` | Comma-sep allow-list (include `https://*.vercel.app` in prod) |
 | `backend/.env` | `COOKIE_SECRET` | `dev-secret-change-me` | Future-proof; not currently signing |
-| `backend/.env` | `RATE_LIMIT_PER_MIN` | `60` | Per-session AI rate limit |
+| `backend/.env` | `RATE_LIMIT_PER_MIN` | `10` | AI requests per client IP per minute on `/api/v1/ai/*` → 429 + `Retry-After` (`0` disables) |
+| `backend/.env` | `AI_DAILY_BUDGET_USD` | `2.0` | Pauses `/api/v1/ai/*` (503) once the last 24h of OpenAI spend in `llm_audit` reaches it (`0` disables) |
+| `backend/.env` | `TRUSTED_PROXY_IP_HEADER` | _empty_ | Header your reverse proxy sets to the real client IP, used as the rate-limit key — `X-Real-IP` on Railway. Leave empty when nothing proxies the API |
+| `backend/.env` | `PIPELINE_ADMIN_TOKEN` | _empty_ | Enables the pipeline job routes (hydrate · fetch-telemetry · train); send it as `X-Admin-Token`. Empty = those routes return 404 |
 | `backend/.env` | `ENV` | `local` | `local` / `preview` / `prod` (toggles cookie attrs) |
 | `web/.env.local` | `NEXT_PUBLIC_API_BASE` | `http://localhost:8000` | Browser-visible API URL (SSE chat) |
 | `web/.env.local` | `API_BASE_INTERNAL` | `http://localhost:8000` | Server-side RSC fetch URL |
@@ -256,7 +260,7 @@ Then in the browser:
 
 - <http://localhost:3000> — landing should list event cards
 - <http://localhost:3000/race/1> — leaderboard renders + chat input visible
-- <http://localhost:3000/pipeline> — Pipeline admin: hydrate, fetch telemetry, train
+- <http://localhost:3000/pipeline> — Pipeline admin: hydrate, fetch telemetry, train (needs `PIPELINE_ADMIN_TOKEN`)
 - <http://localhost:8000/docs> — Swagger UI for every endpoint
 - <http://localhost:8000/graphql> — GraphiQL (local only)
 - <http://localhost:5050> — pgAdmin (login: `admin@example.com` / `admin`; add server with host `postgres`, port `5432`, user/pass `dna`)
@@ -359,8 +363,10 @@ in the code. Every claim links to the file that proves it.
 - **MCP server** — 4 stdio tools (`list_sessions`, `list_drivers`,
   `get_fastest_lap_data`, `get_channel_comparison`) exposed to any
   MCP-compatible host (Claude Desktop, MCP Inspector) — [mcp/server.py](mcp/server.py)
-- **Per-session rate limiting on AI endpoints** to bound spend on
-  shared demos
+- **Per-client rate limit + daily spend cap on AI endpoints** — keyed on
+  client IP (anonymous sessions are free to mint, so never on the cookie),
+  plus a 24h USD budget checked against `llm_audit` —
+  [backend/app/core/ratelimit.py](backend/app/core/ratelimit.py)
 
 ### ML engineering
 
@@ -394,7 +400,9 @@ in the code. Every claim links to the file that proves it.
   legacy (`src/` + Streamlit); both required to pass before merge
 - **Mocking without flakes** — OpenAI is mocked via a queue-fake
   fixture (tests enqueue canned responses including streaming
-  chunks); OpenF1 is mocked via `responses` — zero network in tests
+  chunks); OpenF1 is replayed from a recorded snapshot or mocked via
+  `responses`, and a socket guard fails any test that reaches past the test
+  DB — zero network in tests
 - **Per-test `NullPool` engine override** — solves the "Event loop is
   closed" pool-reuse bug that breaks naïve async FastAPI tests —
   [backend/tests/api/conftest.py](backend/tests/api/conftest.py)
@@ -451,9 +459,12 @@ in the code. Every claim links to the file that proves it.
   string interpolation in queries
 - **OAuth 2.0 with least-privilege scope** — Google Drive sync uses
   `drive.file` (per-file access only), not `drive` (full access)
-- **Bounded LLM blast radius** — per-session rate limit; row cap of
-  100 saved analyses returns 409 Conflict; ReAct loop hard-capped at
-  3 rounds × 3 tools
+- **Bounded LLM blast radius** — per-IP rate limit and daily spend cap
+  on every AI route; row cap of 100 saved analyses returns 409 Conflict;
+  ReAct loop hard-capped at 3 rounds × 3 tools
+- **Admin-gated pipeline jobs** — the routes that spawn ETL/training
+  subprocesses are POST-only, need `X-Admin-Token`, run one at a time,
+  are killed when the client disconnects, and 404 until a token is set
 
 ### Engineering judgement & architecture
 
@@ -689,10 +700,15 @@ Every endpoint inherits four contracts:
 | **Pipeline (7)** | GET | `/pipeline/stats` | Dataset row/driver/session counts |
 | | GET | `/pipeline/model-metrics` | Latest CV + train accuracy from `models/metrics.json` |
 | | GET | `/pipeline/gp-schedule?year=` | Grand Prix list for a year (live from OpenF1) |
-| | GET | `/pipeline/hydrate?year&gp&session=` | **SSE** — hydrate one or all sessions; `session` optional |
-| | GET | `/pipeline/fetch-telemetry?session_id=` | **SSE** — pre-download all car telemetry |
+| | POST | `/pipeline/hydrate?year&gp&session=` | **SSE, admin** — hydrate one or all sessions; `session` optional |
+| | POST | `/pipeline/fetch-telemetry?session_id=` | **SSE, admin** — pre-download all car telemetry |
 | | GET | `/pipeline/telemetry-status?session_id=` | Cache timestamp or null |
-| | GET | `/pipeline/train` | **SSE** — run XGBoost model training |
+| | POST | `/pipeline/train` | **SSE, admin** — run XGBoost model training |
+
+"Admin" routes need `X-Admin-Token: $PIPELINE_ADMIN_TOKEN` (401 without it,
+404 while the token is unset) and run one job at a time (409 when busy); the
+job is killed if the client disconnects. The `/ai/*` routes share a per-IP
+rate limit (429) and a daily spend cap (503), both with `Retry-After`.
 
 Live OpenAPI 3.1 spec served at `GET /openapi.json`; Swagger UI at
 `GET /docs`.
@@ -892,8 +908,9 @@ python -m app.etl hydrate --year 2024 --gp "Monaco Grand Prix"
 # Dry-run (rollback before commit)
 python -m app.etl hydrate --year 2024 --gp "Monaco Grand Prix" --dry-run
 
-# Recompute driver_stats aggregates for a season
+# Recompute driver_stats aggregates for a season (or every season)
 python -m app.etl refresh-stats --season 2024
+python -m app.etl refresh-stats --all-seasons
 
 # Seed circuit track-map geometry (x/y coordinate arrays) from data/circuits.json
 python -m app.etl seed-circuits
@@ -1134,7 +1151,10 @@ The recommended portfolio setup. Free tiers cover small demo traffic.
    | `CORS_ORIGINS` | `https://<your-vercel-domain>,https://*.vercel.app` |
    | `COOKIE_SECRET` | Output of `openssl rand -hex 32` |
    | `ENV` | `prod` |
-   | `RATE_LIMIT_PER_MIN` | `60` |
+   | `RATE_LIMIT_PER_MIN` | `10` (AI requests per client IP per minute) |
+   | `AI_DAILY_BUDGET_USD` | `2.0`, or your own daily OpenAI cap |
+   | `TRUSTED_PROXY_IP_HEADER` | `X-Real-IP` (Railway's client-IP header; without it every client shares the proxy's rate-limit bucket) |
+   | `PIPELINE_ADMIN_TOKEN` | Output of `openssl rand -hex 32` — only if you want the `/pipeline` jobs in prod; leave unset to keep them off |
 
 4. **Generate a public domain** (Settings → Networking → Generate
    Domain). Confirm:
@@ -1151,7 +1171,8 @@ The recommended portfolio setup. Free tiers cover small demo traffic.
    ```bash
    railway run python -m app.etl fetch-telemetry --session-id 73
    ```
-   Or use the Pipeline admin page at `/pipeline` after deploy.
+   Or use the Pipeline admin page at `/pipeline` after deploy (needs
+   `PIPELINE_ADMIN_TOKEN` set, pasted into the page's Admin token field).
 
 7. **(Optional) Schedule the stats refresh.** Add a Railway cron service:
    ```
@@ -1376,7 +1397,19 @@ merge.
   tables around every ETL test, so pointed at the dev database a single
   `pytest` run destroys whatever race weekends you had hydrated. A
   config that resolves back to the dev database is refused outright,
-  and `clean_db` re-checks the name before truncating.
+  and every TRUNCATE re-checks the name first. If Postgres is unreachable
+  the run **exits non-zero** with a hint — it never skips (a skipped
+  session fixture used to skip all tests and still exit 0).
+- **Recorded OpenF1 snapshot, no network** — the suite seeds itself by
+  replaying the real 2026 Australian GP responses from
+  `backend/tests/fixtures/openf1/` through the real hydrate + refresh-stats
+  code ([tests/openf1_replay.py](backend/tests/openf1_replay.py)). OpenF1
+  refuses every unauthenticated request while an F1 session is live, which
+  used to error the whole suite on race weekends. A socket guard fails any
+  test that connects beyond loopback / the test DB. When the ETL starts
+  calling a new endpoint the replay fails naming the request; re-record with
+  `cd backend && .venv/bin/python scripts/record_openf1_snapshot.py` (not
+  during a live session) and commit the fixture.
 - **Per-test NullPool engine override** in
   [tests/api/conftest.py](backend/tests/api/conftest.py) — `TestClient`
   uses a fresh event-loop portal per request; the global async engine
@@ -1461,6 +1494,23 @@ GROUP  BY driver_id
 ORDER  BY driver_id;
 ```
 
+### Standings semantics (`driver_stats`)
+
+`refresh-stats` counts the way F1 does: **wins, podiums, average finish and
+DNFs** come from Grand Prix (`R`) results only — a sprint win is not a race
+win; **points** are Grand Prix + Sprint; **poles** are P1 in Qualifying. Only
+drivers with a race or sprint result get a row. Final positions and
+DNF/DNS/DSQ come from OpenF1's official classification (`/session_result`);
+sprints score 8-7-6-5-4-3-2-1.
+
+**Upgrading from an earlier deploy:** rows written before this was fixed
+counted every session type and never recorded a DNF. Re-hydrate the weekends
+you have loaded, then rebuild every season:
+
+```bash
+railway run python -m app.etl refresh-stats --all-seasons
+```
+
 ### Common failure modes
 
 | Symptom | Cause | Fix |
@@ -1516,8 +1566,10 @@ Honest disclosure so reviewers know what's deferred, not broken.
   this fully today; GraphQL bindings can land additively.
 - **Playwright web smoke tests** — Phase 12 deferred them; current web
   CI relies on `next build` succeeding as the smoke.
-- **Rate limiter is in-memory** — adequate for one Railway dyno; a Redis
-  backend would unblock multi-instance scaling.
+- **Rate limiter is in-memory, per process** — with N uvicorn workers a
+  client can get up to N× the limit; a Redis backend would make it exact
+  and unblock multi-instance scaling. The pipeline job lock is likewise
+  per container.
 - **Streaming GraphQL subscriptions** — race chat uses SSE on REST;
   could move to GraphQL subscriptions when we have a second
   streaming use case.
