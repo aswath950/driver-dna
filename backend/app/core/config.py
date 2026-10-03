@@ -24,6 +24,15 @@ class Settings(BaseSettings):
     COOKIE_SECRET: str = "dev-secret-change-me"
     RATE_LIMIT_PER_MIN: int = 60
 
+    # Pipeline jobs (hydrate / fetch-telemetry / train) spawn subprocesses, so
+    # they are off unless an admin token is configured. Callers send it as the
+    # X-Admin-Token header.
+    PIPELINE_ADMIN_TOKEN: str = ""
+    PIPELINE_JOB_TIMEOUT_S: int = 3600
+    # Lock file that keeps it to one job at a time across uvicorn workers in a
+    # container. Empty -> <tempdir>/driver-dna-pipeline.lock.
+    PIPELINE_LOCK_PATH: str = ""
+
     API_TITLE: str = "Driver DNA API"
     API_VERSION: str = "1.0.0"
 
