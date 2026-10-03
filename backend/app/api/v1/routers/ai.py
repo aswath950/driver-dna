@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
 from app.api.v1.schemas.ai import (
@@ -19,11 +19,18 @@ from app.api.v1.schemas.ai import (
 )
 from app.core.deps import DB, RequestID, UserSessionID
 from app.core.errors import ErrorEnvelope
+from app.core.ratelimit import enforce_ai_limits
 from app.llm import race_chat, services
 
-router = APIRouter(prefix="/ai", tags=["ai"])
+# Every route here calls OpenAI, so the per-IP rate limit and daily spend cap
+# run first — as a router dependency, i.e. before any streaming starts.
+router = APIRouter(prefix="/ai", tags=["ai"], dependencies=[Depends(enforce_ai_limits)])
 
-_ERR_RESPS = {404: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}}
+_ERR_RESPS = {
+    404: {"model": ErrorEnvelope},
+    429: {"model": ErrorEnvelope, "description": "Per-client AI rate limit exceeded."},
+    503: {"model": ErrorEnvelope},
+}
 
 
 @router.post(

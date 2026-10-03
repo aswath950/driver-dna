@@ -66,18 +66,27 @@ class _FakeChat:
             raise RuntimeError("mock OpenAI: no more queued responses")
         item = self._queue.pop(0)
         if kwargs.get("stream"):
-            # item must be a list of delta strings
+            # item: a list of delta strings, or {"deltas": [...], "usage": (in, out)}
+            if isinstance(item, dict):
+                usage = item["usage"] if kwargs.get("stream_options", {}).get("include_usage") else None
+                return _stream_iter(item["deltas"], usage)
             return _stream_iter(item)
         msg = _Msg(content=item.get("content"), tool_calls=item.get("tool_calls", []))
         return _Resp(choices=[_Choice(message=msg)], usage=_Usage())
 
 
-def _stream_iter(deltas: list[str]):
-    """Yield OpenAI-shaped streaming chunks."""
+def _stream_iter(deltas: list[str], usage: tuple[int, int] | None = None):
+    """Yield OpenAI-shaped streaming chunks. With ``usage``, finish with the
+    choices-less chunk OpenAI sends when ``stream_options.include_usage`` is set."""
     from types import SimpleNamespace
     for d in deltas:
         yield SimpleNamespace(
-            choices=[SimpleNamespace(delta=SimpleNamespace(content=d))]
+            choices=[SimpleNamespace(delta=SimpleNamespace(content=d))], usage=None
+        )
+    if usage is not None:
+        yield SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=usage[0], completion_tokens=usage[1]),
         )
 
 
@@ -92,6 +101,20 @@ class _FakeOpenAI:
         self.chat = _FakeCompletions(_FakeOpenAI._queue)  # type: ignore[attr-defined]
 
     _queue: list = []  # filled per-test
+
+
+@pytest.fixture(autouse=True)
+def _fresh_ai_limits() -> Iterator[None]:
+    """Every request in this package comes from the same TestClient host, so
+    the per-IP limiter would start throttling the suite after a few tests.
+    Reset it (and the cached 24h spend) around each test."""
+    from app.core.ratelimit import ai_limiter, spend_cache
+
+    ai_limiter.reset()
+    spend_cache.reset()
+    yield
+    ai_limiter.reset()
+    spend_cache.reset()
 
 
 @pytest.fixture()
@@ -141,5 +164,7 @@ def enqueue_tool_call(queue: list, name: str, args: dict, call_id: str = "call_1
     })
 
 
-def enqueue_stream(queue: list, deltas: list[str]) -> None:
-    queue.append(deltas)
+def enqueue_stream(
+    queue: list, deltas: list[str], usage: tuple[int, int] | None = None
+) -> None:
+    queue.append(deltas if usage is None else {"deltas": deltas, "usage": usage})

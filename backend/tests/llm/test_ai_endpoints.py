@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from app.core.config import settings
 from tests.llm.conftest import (
     enqueue_json,
+    enqueue_stream,
     enqueue_text,
     enqueue_tool_call,
 )
@@ -270,3 +271,35 @@ def test_race_chat_unknown_session_returns_error_event(
     events = _parse_sse(r.text)
     assert events and events[0]["event"] == "error"
     assert "not_found" in events[0]["data"]["type"]
+
+
+def test_race_chat_forced_synthesis_audits_real_usage(
+    client: TestClient, openai_queue: list
+) -> None:
+    """After MAX_ROUNDS of tool calls the final answer is streamed. Its token
+    usage (reported on the last chunk via stream_options.include_usage) must
+    be audited and counted in the totals — it used to be logged as 0 input
+    tokens, which hid the largest call from the daily spend cap."""
+    for i in range(3):  # MAX_ROUNDS; an unknown tool needs no race data
+        enqueue_tool_call(openai_queue, "noop_tool", {}, call_id=f"call_{i}")
+    enqueue_stream(openai_queue, ["Final ", "answer."], usage=(321, 12))
+
+    r = client.post(
+        "/api/v1/ai/race-chat/stream",
+        json={"session_id": 1, "message": "Summarise the race."},
+    )
+    assert r.status_code == 200
+    events = _parse_sse(r.text)
+    assert "".join(e["data"]["delta"] for e in events if e["event"] == "token") == "Final answer."
+    done = events[-1]
+    assert done["event"] == "done"
+    assert done["data"]["input_tokens"] == 3 * 42 + 321  # fake tool rounds + final
+
+    eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
+    with eng.connect() as conn:
+        row = conn.execute(sa.text(
+            "SELECT input_tokens, output_tokens, cost_usd FROM llm_audit "
+            "WHERE feature = 'race_chat.final' ORDER BY id DESC LIMIT 1"
+        )).one()
+    assert (row[0], row[1]) == (321, 12)
+    assert row[2] > 0

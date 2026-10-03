@@ -22,7 +22,14 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:3000"
     COOKIE_SECRET: str = "dev-secret-change-me"
-    RATE_LIMIT_PER_MIN: int = 60
+    # /ai/* guards (app/core/ratelimit.py). RATE_LIMIT_PER_MIN is requests per
+    # client IP per minute; AI_DAILY_BUDGET_USD caps the last-24h OpenAI spend
+    # recorded in llm_audit. A value <= 0 disables either guard.
+    RATE_LIMIT_PER_MIN: int = 10
+    AI_DAILY_BUDGET_USD: float = 2.0
+    # Header the reverse proxy sets to the real client IP, e.g. "X-Real-IP" on
+    # Railway. Empty = use the socket peer (correct only without a proxy).
+    TRUSTED_PROXY_IP_HEADER: str = ""
 
     # Pipeline jobs (hydrate / fetch-telemetry / train) spawn subprocesses, so
     # they are off unless an admin token is configured. Callers send it as the
