@@ -38,7 +38,8 @@ def _audit_count(feature_prefix: str) -> int:
 
 
 def test_style_analyst_high_confidence_skips_revision(
-    client: TestClient, openai_queue: list
+    client: TestClient, openai_queue: list,
+    race_winner_driver_id: int,
 ) -> None:
     enqueue_text(openai_queue, "Verstappen is fast and consistent.")
     enqueue_json(openai_queue, {"confidence": 9, "issues": []})
@@ -46,7 +47,7 @@ def test_style_analyst_high_confidence_skips_revision(
     before = _audit_count("style_analyst")
     r = client.post(
         "/api/v1/ai/style-analyst",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -58,7 +59,8 @@ def test_style_analyst_high_confidence_skips_revision(
 
 
 def test_style_analyst_low_confidence_triggers_revise(
-    client: TestClient, openai_queue: list
+    client: TestClient, openai_queue: list,
+    race_winner_driver_id: int,
 ) -> None:
     enqueue_text(openai_queue, "Draft narrative.")
     enqueue_json(openai_queue, {"confidence": 4, "issues": ["sample issue"]})
@@ -67,7 +69,7 @@ def test_style_analyst_low_confidence_triggers_revise(
     before = _audit_count("style_analyst")
     r = client.post(
         "/api/v1/ai/style-analyst",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -90,11 +92,13 @@ def test_style_analyst_unknown_driver(client: TestClient, openai_queue: list) ->
 # ---------------------------------------------------------------------------
 
 
-def test_dna_match_returns_top_two(client: TestClient, openai_queue: list) -> None:
+def test_dna_match_returns_top_two(
+    client: TestClient, openai_queue: list, race_winner_driver_id: int
+) -> None:
     enqueue_text(openai_queue, "VER's style matches profile A and B.")
     r = client.post(
         "/api/v1/ai/dna-match",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -111,7 +115,9 @@ def test_dna_match_returns_top_two(client: TestClient, openai_queue: list) -> No
 # ---------------------------------------------------------------------------
 
 
-def test_report_card_happy(client: TestClient, openai_queue: list) -> None:
+def test_report_card_happy(
+    client: TestClient, openai_queue: list, race_winner_driver_id: int
+) -> None:
     enqueue_json(openai_queue, {
         "grade": "A",
         "headline": "A dominant 2024 season.",
@@ -121,7 +127,7 @@ def test_report_card_happy(client: TestClient, openai_queue: list) -> None:
     })
     r = client.post(
         "/api/v1/ai/report-card",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -131,7 +137,8 @@ def test_report_card_happy(client: TestClient, openai_queue: list) -> None:
 
 
 def test_report_card_schema_violation_returns_4xx(
-    client: TestClient, openai_queue: list
+    client: TestClient, openai_queue: list,
+    race_winner_driver_id: int,
 ) -> None:
     enqueue_json(openai_queue, {
         "grade": "Z",  # invalid
@@ -142,7 +149,7 @@ def test_report_card_schema_violation_returns_4xx(
     })
     r = client.post(
         "/api/v1/ai/report-card",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     # Schema-violation is surfaced as a structured error (we raise NotFoundError
     # with a descriptive type for now; refinement to ValidationError is fine

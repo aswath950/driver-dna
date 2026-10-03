@@ -91,10 +91,10 @@ def test_session_lookup_404_returns_null(client: TestClient) -> None:
     assert body["data"]["session"] is None
 
 
-def test_driver_stats_query(client: TestClient) -> None:
+def test_driver_stats_query(client: TestClient, race_winner_driver_id: int) -> None:
     body = _post(
         client,
-        "{ driverStats(driverId: \"1\", season: 2026) { wins points } }",
+        f'{{ driverStats(driverId: "{race_winner_driver_id}", season: 2026) {{ wins points }} }}',
     )
     stats = body["data"]["driverStats"]
     assert stats["wins"] >= 0
@@ -203,7 +203,9 @@ def test_n_plus_1_killed_by_dataloader(
         """,
     )
     rows = body["data"]["sessionResults"]
-    assert len(rows) == 22
+    # Enough rows that an N+1 would show; the exact count is the snapshot's.
+    assert len(rows) == len(client.get("/api/v1/sessions/1/results").json()["data"])
+    assert len(rows) >= 10
 
     # Filter to actual data SQL (skip ROLLBACK/BEGIN/SAVEPOINT/SELECT 1).
     data_sql = [

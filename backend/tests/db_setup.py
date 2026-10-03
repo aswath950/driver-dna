@@ -88,6 +88,39 @@ def redirect_settings_to_test_database() -> tuple[str, str]:
     return async_test, sync_test
 
 
+# Every domain table, children first. TRUNCATE ... CASCADE also empties
+# car_telemetry and saved_analyses, which reference sessions.
+DOMAIN_TABLES = [
+    "driver_stats",
+    "lap_times",
+    "race_results",
+    "session_drivers",
+    "sessions",
+    "events",
+    "drivers",
+    "teams",
+    "circuits",
+    "seasons",
+]
+
+
+def truncate_domain_tables(engine: sa.Engine) -> None:
+    """Empty every domain table and restart ids — refusing anything that is not
+    a ``_test`` database. The redirect above should make that impossible, but
+    this is the call that would destroy a developer's hydrated race data if it
+    ever regressed, so it checks again."""
+    db_name = engine.url.database or ""
+    if not db_name.endswith(_TEST_SUFFIX):
+        raise RuntimeError(
+            f"refusing to TRUNCATE {db_name!r} — it is not a test database. "
+            "The root conftest should have redirected settings.DATABASE_URL_SYNC."
+        )
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text("TRUNCATE " + ", ".join(DOMAIN_TABLES) + " RESTART IDENTITY CASCADE")
+        )
+
+
 def unreachable_message(
     url_str: str, exc: BaseException, *, via_maintenance_db: bool = False
 ) -> str:

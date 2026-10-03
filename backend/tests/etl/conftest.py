@@ -15,20 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from tests.db_setup import unreachable_message
-
-_TABLES_IN_FK_ORDER = [
-    "driver_stats",
-    "lap_times",
-    "race_results",
-    "session_drivers",
-    "sessions",
-    "events",
-    "drivers",
-    "teams",
-    "circuits",
-    "seasons",
-]
+from tests.db_setup import truncate_domain_tables, unreachable_message
 
 
 @pytest.fixture(scope="package", autouse=True)
@@ -58,20 +45,9 @@ def clean_db(engine: sa.Engine) -> Iterator[sa.Engine]:
     destroy a developer's hydrated race data if that ever regressed, so it
     refuses to run anywhere that isn't a ``_test`` database.
     """
-    db_name = engine.url.database or ""
-    if not db_name.endswith("_test"):
-        raise RuntimeError(
-            f"clean_db refuses to TRUNCATE {db_name!r} — it is not a test database. "
-            "The root conftest should have redirected settings.DATABASE_URL_SYNC."
-        )
-    stmt = sa.text(
-        "TRUNCATE " + ", ".join(_TABLES_IN_FK_ORDER) + " RESTART IDENTITY CASCADE"
-    )
-    with engine.begin() as conn:
-        conn.execute(stmt)
+    truncate_domain_tables(engine)
     yield engine
-    with engine.begin() as conn:
-        conn.execute(stmt)
+    truncate_domain_tables(engine)
 
 
 @pytest.fixture()

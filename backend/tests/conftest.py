@@ -91,6 +91,27 @@ def _block_network() -> Iterator[None]:
         )
 
 
+@pytest.fixture()
+def race_winner_driver_id() -> int:
+    """Id of the seeded Grand Prix winner — a driver certain to have standings.
+
+    Don't hardcode driver 1: ids follow hydrate order (FP1 first), so id 1 can
+    be a practice-only reserve, who has no driver_stats row.
+    """
+    engine = sa.create_engine(TEST_DATABASE_URL_SYNC, future=True)
+    try:
+        with engine.connect() as conn:
+            driver_id = conn.scalar(sa.text(
+                "SELECT rr.driver_id FROM race_results rr "
+                "JOIN sessions s ON s.id = rr.session_id "
+                "WHERE s.type = 'R' AND rr.position = 1 ORDER BY s.id LIMIT 1"
+            ))
+    finally:
+        engine.dispose()
+    assert driver_id is not None, "seed has no Grand Prix winner"
+    return int(driver_id)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _test_database() -> Iterator[None]:
     """Create the test database if needed and bring it to head.
