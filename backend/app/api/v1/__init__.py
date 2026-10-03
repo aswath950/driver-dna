@@ -12,6 +12,7 @@ from app.api.v1.routers import ai as ai_router
 from app.api.v1.routers import analytics as analytics_router
 from app.api.v1.routers import drivers as drivers_router
 from app.api.v1.routers import events as events_router
+from app.api.v1.routers import featured as featured_router
 from app.api.v1.routers import me as me_router
 from app.api.v1.routers import pipeline as pipeline_router
 from app.api.v1.routers import seasons as seasons_router
@@ -41,6 +42,7 @@ router.include_router(events_router.router)
 router.include_router(sessions_router.router)
 router.include_router(drivers_router.router)
 router.include_router(standings_router.router)
+router.include_router(featured_router.router)
 router.include_router(analytics_router.router)
 router.include_router(ai_router.router)
 router.include_router(me_router.router)

@@ -36,10 +36,9 @@
 ## At a glance
 
 - **8** alembic migrations · **14** application tables · **18** indexes (10
-  query-path + 8 unique-constraint) — with measured query plans in
-  [backend/docs/query_plans.md](backend/docs/query_plans.md)
-- **35** production REST endpoints under `/api/v1`
-  — 10 reads · 9 analytics · 5 AI · 4 me · 7 pipeline
+  query-path + 8 unique-constraint)
+- **36** production REST endpoints under `/api/v1`
+  — 10 reads · 9 analytics · 5 AI · 4 me · 7 pipeline · 1 featured
 - **GraphQL** schema with 12 query fields + 9 object types + 2 enums + per-request DataLoaders
 - **5 agentic-AI patterns** — Reflexion · RAG · Structured Output ·
   Single-shot XAI · SSE-streamed ReAct
@@ -215,6 +214,7 @@ make monitoring-down # stop the metrics stack
 |---|---|---|---|
 | `backend/.env` | `DATABASE_URL` | `postgresql+asyncpg://dna:dna@localhost:5432/driver_dna` | App (asyncpg) |
 | `backend/.env` | `DATABASE_URL_SYNC` | `postgresql+psycopg://dna:dna@localhost:5432/driver_dna` | Alembic (sync) |
+| _env only_ | `TEST_DATABASE_URL` · `TEST_DATABASE_URL_SYNC` | the two above with a `_test` suffix on the DB name | Where `pytest` runs. Auto-created and migrated; never the dev DB (the suite truncates) |
 | `backend/.env` | `OPENAI_API_KEY` | _empty_ | Required for `/api/v1/ai/*` |
 | `backend/.env` | `OPENF1_BASE_URL` | `https://api.openf1.org/v1` | Rarely changed |
 | `backend/.env` | `CORS_ORIGINS` | `http://localhost:3000` | Comma-sep allow-list (include `https://*.vercel.app` in prod) |
@@ -303,12 +303,13 @@ in the code. Every claim links to the file that proves it.
   [backend/app/db/models.py](backend/app/db/models.py)
 - **Index strategy designed from `EXPLAIN`** — a **partial** index on
   the pit-lap predicate (`WHERE is_pit_in OR is_pit_out`); a covering
-  composite index on leaderboard ordering — captured before/after
-  query plans in [backend/docs/query_plans.md](backend/docs/query_plans.md)
-- **CI-enforced query plans** — a pytest sweep parses
-  `EXPLAIN (FORMAT JSON)` and **asserts** every hot query uses an
-  `Index Scan`; a future migration that drops an index fails CI —
-  [backend/tests/test_query_plans.py](backend/tests/test_query_plans.py)
+  composite index on leaderboard ordering —
+  [backend/alembic/versions/0002_indexes.py](backend/alembic/versions/0002_indexes.py)
+- **Idempotent real-data ETL** — hydrates season → circuit → event →
+  teams → drivers → sessions → laps → results from live OpenF1 data in
+  one transaction via `INSERT ... ON CONFLICT DO UPDATE`; re-running is
+  a true no-op —
+  [backend/app/etl/hydrate_session.py](backend/app/etl/hydrate_session.py)
 - **8 reversible Alembic migrations** — every migration must apply on
   a fresh Postgres service container in CI; ENUM duplication trap
   documented in the migration runbook — [backend/alembic/versions/](backend/alembic/versions/)
@@ -596,9 +597,8 @@ driver-dna/
 │   │   │                          analytics_service
 │   │   └── llm/                   5 feature services · SSE race chat · audit
 │   ├── alembic/versions/          8 migrations
-│   ├── scripts/                   seed_demo.sql · hydrate_initial_data.sh
-│   ├── tests/                     157 tests across 14 files
-│   ├── docs/query_plans.md        EXPLAIN ANALYZE output before/after indexes
+│   ├── scripts/                   seed_australian_gp_2026.sh · hydrate_initial_data.sh
+│   ├── tests/                     205 tests across 22 files
 │   ├── Dockerfile · railway.json  Cloud deploy config
 │   └── pyproject.toml
 ├── web/                           Next.js 14 App Router (Phase 11)
@@ -785,23 +785,6 @@ GraphiQL is served at `GET /graphql` when `ENV=local`.
 | 0007 | [`0007_car_telemetry.py`](backend/alembic/versions/0007_car_telemetry.py) | `car_telemetry` table (composite PK · JSONB samples · lap cache) + `sessions.telemetry_fetched_at` |
 | 0008 | [`0008_circuit_corners.py`](backend/alembic/versions/0008_circuit_corners.py) | `circuits.corners` JSONB + `circuits.length_km` — authoritative FastF1 turn positions (distance from S/F line) used for corner-performance analysis |
 
-**Indexed query-plan baseline** — captured before and after each
-migration, see [backend/docs/query_plans.md](backend/docs/query_plans.md).
-Excerpt for the leaderboard query:
-
-```text
-EXPLAIN ANALYZE SELECT ... FROM race_results WHERE session_id=$1 ORDER BY position;
-
-BEFORE (seq scan):     Cost=37..38   actual=1.2 ms
-AFTER  (index scan):   Cost= 8.4    actual=0.12 ms     ← 10× faster
-       Index Scan using ix_race_results_session_pos
-```
-
-A pytest sweep in [backend/tests/test_query_plans.py](backend/tests/test_query_plans.py)
-parses `EXPLAIN (FORMAT JSON)` and **asserts** every covered query plans
-to an `Index Scan`, not a `Seq Scan` — so a future migration that
-accidentally drops an index fails CI.
-
 ### 4. The five agentic-AI patterns
 
 All five live in the legacy Streamlit dashboard **and** as REST endpoints
@@ -880,7 +863,7 @@ endpoint's request/response typed).
 
 | Route | Mode | Server fetches | Client islands |
 |---|---|---|---|
-| `/` | RSC | `/seasons` + `/events` | none |
+| `/` | RSC | `/featured` + `/standings` + `/events` | none |
 | `/event/[eventId]` | RSC | `/sessions` | none |
 | `/race/[sessionId]` | RSC + island | `/results` + `/tyre-degradation` + `/teams` | `Leaderboard` (session-type-aware columns) · `RaceChatStream` (SSE) · `TelemetryCompare` · `CornerPerformance` · `AnalyticsSections` (session-type chart gating) |
 | `/radar/[sessionId]` | RSC + island | `/results` | `TelemetryCompare` + `PlotlyChart` |
@@ -1373,7 +1356,6 @@ merge.
 | Contracts | [`test_contracts.py`](backend/tests/test_contracts.py) | 14 | RFC 7807 envelope shape · cursor round-trip + 100-int walk · `X-Request-ID` mint/echo · `API-Version` header |
 | OpenAPI | [`test_openapi.py`](backend/tests/test_openapi.py) | 4 | 3.1 conformance · `ErrorEnvelope` referenced by every 4xx/5xx |
 | Schema | [`test_schema.py`](backend/tests/test_schema.py) | 10 | Table presence · FK CASCADE/RESTRICT semantics · ENUM types · unique + check constraints |
-| Query plans | [`test_query_plans.py`](backend/tests/test_query_plans.py) | 4 | `EXPLAIN (FORMAT JSON)` asserts `Index Scan` for the 3 hot queries + all indexes present |
 | ETL — hydrate | [`tests/etl/test_hydrate_session.py`](backend/tests/etl/test_hydrate_session.py) | 11 | Mocked OpenF1 via `responses` · idempotency proven (run twice = identical rows) · dry-run rollback · compound normalisation |
 | ETL — circuits | [`tests/etl/test_seed_circuits.py`](backend/tests/etl/test_seed_circuits.py) | 6 | Circuit geometry seed · upsert idempotency · missing session handling |
 | ETL — corners | [`tests/etl/test_seed_circuit_corners.py`](backend/tests/etl/test_seed_circuit_corners.py) | 9 | FastF1 mocked · round resolved by event name (never the OpenF1 meeting_key) · future-event year fallback · preferred-year flag · idempotent overwrite · hydrate auto-seed hook (stores, no-ops when seeded, survives FastF1 failure) |
@@ -1387,6 +1369,14 @@ merge.
 
 ### Test infrastructure highlights
 
+- **Dedicated test database** — [tests/db_setup.py](backend/tests/db_setup.py)
+  repoints `settings` at `driver_dna_test` before any module builds an
+  engine, creating and migrating it on first run. This is not optional
+  hygiene: `tests/etl`'s `clean_db` fixture TRUNCATEs all ten domain
+  tables around every ETL test, so pointed at the dev database a single
+  `pytest` run destroys whatever race weekends you had hydrated. A
+  config that resolves back to the dev database is refused outright,
+  and `clean_db` re-checks the name before truncating.
 - **Per-test NullPool engine override** in
   [tests/api/conftest.py](backend/tests/api/conftest.py) — `TestClient`
   uses a fresh event-loop portal per request; the global async engine
