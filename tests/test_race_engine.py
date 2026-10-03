@@ -6,6 +6,7 @@ all driven by small synthetic DataFrames from conftest.py.
 """
 
 import pandas as pd
+import pytest
 
 from race_engine import (
     RaceAnalyser,
@@ -75,6 +76,65 @@ class TestGapToLeader:
         ra = RaceAnalyser(empty_laps, empty_stints, empty_position)
         assert ra.gap_to_leader().empty
 
+    def test_null_lap_duration_does_not_skew_gap(self, empty_stints, empty_position):
+        # Driver 2 is slower every lap, but OpenF1 left driver 1's lap 1
+        # untimed. Summing only timed laps put driver 2 a whole lap (~97 s)
+        # behind and made driver 1 the leader for the wrong reason.
+        laps = pd.DataFrame({
+            "driver_number": [1, 1, 1, 2, 2, 2],
+            "lap_number": [1, 2, 3, 1, 2, 3],
+            "lap_duration": [None, 90.0, 90.0, 95.0, 91.0, 91.0],
+        })
+        gap = RaceAnalyser(laps, empty_stints, empty_position).gap_to_leader()
+        # Driver 1's lap 1 takes the field's time on that lap (95 s).
+        assert gap.loc[3, 1] == 0.0
+        assert gap.loc[3, 2] == pytest.approx(2.0)
+        assert gap.loc[2, 2] == pytest.approx(1.0)
+
+    def test_missing_lap_row_does_not_skew_gap(self, empty_stints, empty_position):
+        # Lap 1 is untimed for everyone and driver 1 has no lap 2 row at all.
+        laps = pd.DataFrame({
+            "driver_number": [1, 1, 1, 2, 2, 2, 2],
+            "lap_number": [1, 3, 4, 1, 2, 3, 4],
+            "lap_duration": [None, 90.0, 90.0, None, 92.0, 91.0, 91.0],
+        })
+        gap = RaceAnalyser(laps, empty_stints, empty_position).gap_to_leader()
+        assert 1 not in gap.index  # nobody has a lap 1 time to compare
+        assert gap.loc[4, 1] == 0.0
+        assert gap.loc[4, 2] == pytest.approx(2.0)
+
+    def test_uses_lap_start_timestamps_when_available(self, empty_stints, empty_position):
+        t0 = pd.Timestamp("2026-03-08 04:00:00", tz="UTC")
+
+        def lap(driver, number, start_sec, duration):
+            return {
+                "driver_number": driver,
+                "lap_number": number,
+                "lap_duration": duration,
+                "date_start": t0 + pd.Timedelta(seconds=start_sec),
+            }
+
+        laps = pd.DataFrame([
+            lap(1, 1, 0.0, None), lap(1, 2, 100.0, 90.0), lap(1, 3, 190.0, 90.0),
+            # Driver 2 has no lap 2 row; lap 3's start still says when lap 2 ended.
+            lap(2, 1, 0.5, None), lap(2, 3, 193.0, 89.0),
+        ])
+        gap = RaceAnalyser(laps, empty_stints, empty_position).gap_to_leader()
+        # Lap 1 has no durations, but the timestamps still carry its spread.
+        assert gap.loc[2, 2] == pytest.approx(3.0)
+        assert gap.loc[3, 2] == pytest.approx(2.0)
+        assert gap.loc[3, 1] == 0.0
+
+    def test_retired_driver_is_not_extended(self, empty_stints, empty_position):
+        laps = pd.DataFrame({
+            "driver_number": [1, 1, 1, 2, 2, 2],
+            "lap_number": [1, 2, 3, 1, 2, 3],
+            "lap_duration": [90.0, 90.0, 90.0, 89.0, None, None],
+        })
+        gap = RaceAnalyser(laps, empty_stints, empty_position).gap_to_leader()
+        assert gap[2].last_valid_index() == 1  # no made-up laps 2 and 3
+        assert gap.loc[3, 1] == 0.0
+
 
 # ===========================================================================
 # RaceAnalyser.detect_undercuts
@@ -122,6 +182,26 @@ class TestProjectFinishingOrder:
     def test_empty_laps_returns_empty_list(self, empty_laps, empty_stints, empty_position):
         ra = RaceAnalyser(empty_laps, empty_stints, empty_position)
         assert ra.project_finishing_order(laps_remaining=5) == []
+
+    def test_null_lap_duration_does_not_skew_projection(self, empty_stints, empty_position):
+        # Driver 1 is faster every lap, but OpenF1 left their lap 1 untimed.
+        # Summing only timed laps gave driver 1 a ~95 s head start, so the
+        # projected gap came out around 102 s instead of the real 7 s.
+        laps = pd.DataFrame({
+            "driver_number": [1, 1, 1, 2, 2, 2],
+            "lap_number": [1, 2, 3, 1, 2, 3],
+            "lap_duration": [None, 90.0, 90.0, 95.0, 91.0, 91.0],
+        })
+        ra = RaceAnalyser(laps, empty_stints, empty_position)
+        result = ra.project_finishing_order(laps_remaining=5, window=2)
+        by_driver = {r["driver"]: r for r in result}
+
+        # Driver 1's lap 1 takes the field's time on that lap (95 s), so they
+        # have raced 275 s to driver 2's 277 s, then 5 more laps at 90 s / 91 s.
+        assert by_driver[1]["projected_total_time"] == pytest.approx(275.0 + 5 * 90.0)
+        assert by_driver[2]["projected_total_time"] == pytest.approx(277.0 + 5 * 91.0)
+        assert by_driver[1]["projected_position"] == 1
+        assert by_driver[2]["projected_position"] == 2
 
 
 # ===========================================================================

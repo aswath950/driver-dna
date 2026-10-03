@@ -16,9 +16,11 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.db.models import Driver, SessionDriver
 from app.db.repositories import sessions as sessions_repo
 from app.llm import openai_client
 from app.llm.audit import record_llm_call
@@ -53,7 +55,11 @@ def _tool_specs() -> list[dict]:
             "type": "function",
             "function": {
                 "name": "get_leader_gap_summary",
-                "description": "Return median gap-to-leader per driver across the race.",
+                "description": (
+                    "Return each driver's gap to the leader at their last timed lap "
+                    "(the finishing gap; fewer laps means lapped or retired) and their "
+                    "median gap across the race, in running order at the end."
+                ),
                 "parameters": {"type": "object", "properties": {}},
             },
         },
@@ -75,8 +81,21 @@ async def _build_analyser_and_map(db: AsyncSession, session_id: int):
     return analyser, drv_map
 
 
+async def _load_driver_codes(db: AsyncSession, session_id: int) -> dict[int, str]:
+    """Return {driver_id: code} so tool results name drivers, not bare ids."""
+    rows = (
+        await db.execute(
+            select(Driver.id, Driver.code)
+            .join(SessionDriver, SessionDriver.driver_id == Driver.id)
+            .where(SessionDriver.session_id == session_id)
+        )
+    ).all()
+    return {int(r.id): r.code for r in rows}
+
+
 async def _tool_rolling_pace(db: AsyncSession, session_id: int, top_n: int = 5) -> str:
     analyser, drv_map = await _build_analyser_and_map(db, session_id)
+    codes = await _load_driver_codes(db, session_id)
     rows = analytics_service.rolling_pace_rows(analyser, window=5, drv_map=drv_map)
     by_driver: dict[int, list[float]] = {}
     for r in rows:
@@ -84,23 +103,31 @@ async def _tool_rolling_pace(db: AsyncSession, session_id: int, top_n: int = 5) 
     medians = [(d, sorted(v)[len(v) // 2]) for d, v in by_driver.items()]
     medians.sort(key=lambda x: x[1])
     return json.dumps([
-        {"driver_id": d, "median_rolling_sec": round(p, 3)}
+        {"driver_id": d, "code": codes.get(d), "median_rolling_sec": round(p, 3)}
         for d, p in medians[: max(1, min(top_n, 10))]
     ])
 
 
 async def _tool_leader_gap(db: AsyncSession, session_id: int) -> str:
     analyser, drv_map = await _build_analyser_and_map(db, session_id)
+    codes = await _load_driver_codes(db, session_id)
     rows = analytics_service.gap_to_leader_rows(analyser, drv_map=drv_map)
-    by_driver: dict[int, list[float]] = {}
+    by_driver: dict[int, list[tuple[int, float]]] = {}
     for r in rows:
-        by_driver.setdefault(r["driver_id"], []).append(r["gap_sec"])
-    medians = [
-        {"driver_id": d, "median_gap_sec": round(sorted(v)[len(v) // 2], 3)}
-        for d, v in by_driver.items()
-    ]
-    medians.sort(key=lambda x: x["median_gap_sec"])
-    return json.dumps(medians)
+        by_driver.setdefault(r["driver_id"], []).append((r["lap"], r["gap_sec"]))
+    summary = []
+    for d, points in by_driver.items():
+        last_lap, last_gap = max(points)
+        gaps = sorted(g for _, g in points)
+        summary.append({
+            "driver_id": d,
+            "code": codes.get(d),
+            "last_lap": last_lap,
+            "gap_at_last_lap_sec": round(last_gap, 3),
+            "median_gap_sec": round(gaps[len(gaps) // 2], 3),
+        })
+    summary.sort(key=lambda x: (-x["last_lap"], x["gap_at_last_lap_sec"]))
+    return json.dumps(summary)
 
 
 async def _tool_tyre_deg(db: AsyncSession, session_id: int) -> str:

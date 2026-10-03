@@ -32,7 +32,8 @@ class RaceAnalyser:
         Must contain at least ``driver_number``, ``stint_number``,
         ``compound``, ``lap_start``, ``lap_end``.
     position : pd.DataFrame
-        Must contain at least ``driver_number``, ``position``, ``date``.
+        Must contain at least ``driver_number``, ``position``, and either
+        ``date`` (matched to a ``date`` column on *laps*) or ``lap_number``.
     """
 
     def __init__(
@@ -70,11 +71,26 @@ class RaceAnalyser:
         Derive a (driver_number, lap_number) → position mapping.
 
         The position endpoint gives time-stamped rows.  We pick the
-        latest position entry per driver per lap.
+        latest position entry per driver per lap.  A position frame that
+        already carries ``lap_number`` (one row per completed lap) is used
+        as-is.
         """
         pos = self._position.copy()
         if pos.empty:
             return pd.DataFrame(columns=["driver_number", "lap_number", "position"])
+
+        if "lap_number" in pos.columns:
+            pos = pos.dropna(subset=["driver_number", "lap_number", "position"])
+            if "date" in pos.columns:
+                pos = pos.sort_values("date")
+            # No forward-fill here: a driver without a row has not completed
+            # that lap (retired or lapped), and carrying their last position
+            # forward would rank them against cars still running.
+            return (
+                pos.groupby(["driver_number", "lap_number"])["position"]
+                .last()
+                .reset_index()
+            )
 
         # Merge lap timestamps so we can assign each position row to a lap
         # Fallback: build a position-per-lap by picking the last reported
@@ -191,28 +207,20 @@ class RaceAnalyser:
         """
         Cumulative time gap to the race leader at each lap.
 
+        Built on :func:`lap_end_times`, so a driver with a missing or null
+        lap is still compared over the same laps as everyone else.
+
         Returns
         -------
         DataFrame with ``lap_number`` as index, one column per
         ``driver_number``, values = gap in seconds (leader = 0.0).
+        NaN where the driver has no completion time for that lap.
         """
-        df = self._laps.dropna(subset=["lap_duration"]).copy()
-        df = df[df["lap_duration"] > 0]
-        if df.empty:
+        ends = lap_end_times(self._laps)
+        if ends.empty:
             return pd.DataFrame()
-        df = df.sort_values(["driver_number", "lap_number"])
-
-        # Cumulative race time per driver
-        df["cum_time"] = df.groupby("driver_number")["lap_duration"].cumsum()
-        pivot = df.pivot_table(
-            index="lap_number",
-            columns="driver_number",
-            values="cum_time",
-            aggfunc="last",
-        )
-        # Gap = driver's cum_time minus the leader's cum_time at each lap
-        leader_time = pivot.min(axis=1)
-        gap = pivot.sub(leader_time, axis=0)
+        # The leader on lap N is whoever completed lap N first.
+        gap = ends.sub(ends.min(axis=1), axis=0).round(3)
         gap.index.name = "lap_number"
         return gap.sort_index()
 
@@ -315,6 +323,10 @@ class RaceAnalyser:
         Degradation factor: ``+0.07 s/lap`` for every lap beyond 20 on the
         same compound.
 
+        Elapsed time is each driver's :func:`lap_end_times` value at their
+        current lap, so a driver with a null or missing lap is not credited
+        with a whole lap time they never lost.
+
         Returns
         -------
         Sorted list of dicts, each with keys: ``driver``,
@@ -331,12 +343,13 @@ class RaceAnalyser:
         session_max_lap = int(all_laps["lap_number"].max()) if not all_laps.empty else 0
         dnf_cutoff = max(1, session_max_lap - 2)  # last 3 laps of session
 
+        ends = lap_end_times(self._laps)
+
         active_projections = []
         dnf_projections = []
 
         for drv, grp in all_laps.groupby("driver_number"):
             grp = grp.sort_values("lap_number")
-            elapsed = float(grp["lap_duration"].sum())
             current_lap = int(grp["lap_number"].max())
             current_pos = self._get_position_at_lap(drv, current_lap)
 
@@ -351,6 +364,18 @@ class RaceAnalyser:
                     "status": "DNF",
                 })
                 continue
+
+            # Time on the shared clock when the driver completed current_lap.
+            elapsed = (
+                ends.at[current_lap, drv]
+                if drv in ends.columns and current_lap in ends.index
+                else np.nan
+            )
+            if pd.isna(elapsed):
+                # No shared-clock time for this driver (e.g. all their
+                # timestamps are null): fall back to their own timed laps.
+                elapsed = float(grp["lap_duration"].sum())
+            elapsed = float(elapsed)
 
             # Recent pace from clean laps only
             drv_clean = clean[clean["driver_number"] == drv].sort_values("lap_number")
@@ -426,6 +451,83 @@ class RaceAnalyser:
         ``lap_count``.
         """
         return compute_pace_summary(self._clean)
+
+
+# ------------------------------------------------------------------
+# Lap completion times
+# ------------------------------------------------------------------
+
+def lap_end_times(laps: pd.DataFrame) -> pd.DataFrame:
+    """
+    When each driver completed each lap, on a clock shared by every driver.
+
+    Summing each driver's own ``lap_duration`` values is not enough: OpenF1
+    leaves some laps without a duration (lap 1, some pit laps) or out
+    altogether, and a driver missing one lap ends up a whole lap time ahead.
+
+    With ``date_start`` timestamps (OpenF1 ``/laps``), a lap ends at
+    ``date_start + lap_duration``, else when the driver's next lap starts,
+    else ``lap_duration`` after the previous lap ended. These are real
+    line-crossing times, so they also capture the spread from laps nobody
+    has a duration for.
+
+    Without timestamps, durations are summed after filling a driver's missing
+    lap with the median of the other drivers' times on that lap. A lap with
+    no times at all adds nothing for anyone and gets no value.
+
+    Returns
+    -------
+    DataFrame indexed by ``lap_number`` with one column per ``driver_number``;
+    values are seconds since a common origin (only differences between
+    drivers on the same lap are meaningful). NaN where the driver has no
+    completion time for that lap, including laps after their last timed lap.
+    """
+    if laps.empty:
+        return pd.DataFrame()
+    df = laps.dropna(subset=["driver_number", "lap_number"]).copy()
+    df["lap_number"] = df["lap_number"].astype(int)
+    df = df[df["lap_number"] > 0]
+    duration = pd.to_numeric(df["lap_duration"], errors="coerce")
+    df["lap_duration"] = duration.where(duration > 0)
+    if df.empty or df["lap_duration"].isna().all():
+        return pd.DataFrame()
+
+    laps_idx = pd.RangeIndex(1, int(df["lap_number"].max()) + 1, name="lap_number")
+    drivers = sorted(df["driver_number"].unique())
+
+    def grid(col: str) -> pd.DataFrame:
+        # groupby().last() skips NaN, so a duplicated row can't blank a value.
+        return (
+            df.groupby(["lap_number", "driver_number"])[col].last()
+            .unstack("driver_number")
+            .reindex(index=laps_idx, columns=drivers)
+        )
+
+    durations = grid("lap_duration")
+
+    starts = None
+    if "date_start" in df.columns:
+        stamps = pd.to_datetime(df["date_start"], utc=True, errors="coerce")
+        if stamps.notna().any():
+            df["start_sec"] = (stamps - stamps.min()).dt.total_seconds()
+            starts = grid("start_sec")
+
+    if starts is not None:
+        ends = (starts + durations).fillna(starts.shift(-1))
+        for lap in laps_idx[1:]:
+            ends.loc[lap] = ends.loc[lap].fillna(ends.loc[lap - 1] + durations.loc[lap])
+    else:
+        field = durations.median(axis=1)
+        filled = durations.apply(lambda col: col.fillna(field)).fillna(0.0)
+        ends = filled.cumsum().where(field.notna(), axis=0)
+        # Don't extend a driver past their last timed lap (retired, or the
+        # untimed final lap OpenF1 often leaves).
+        last_timed = durations.apply(pd.Series.last_valid_index).to_numpy(dtype=float)
+        ends = ends.where(np.less_equal.outer(laps_idx.to_numpy(), last_timed))
+
+    ends = ends.dropna(how="all").dropna(axis=1, how="all")
+    ends.columns.name = "driver_number"
+    return ends
 
 
 # ------------------------------------------------------------------

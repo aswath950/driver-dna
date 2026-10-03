@@ -86,7 +86,10 @@ def test_undercuts_returns_list(client: TestClient) -> None:
     assert r.status_code == 200
     body = r.json()
     assert isinstance(body, list)
-    # Seed data has no real strategy events; just assert shape on any returned rows.
+    # Whether the seeded session has any stops that change places is up to the
+    # seed, so only the shape is asserted here. That detection works at all
+    # (per-lap positions reaching RaceAnalyser) is covered in
+    # tests/services/test_undercut_detection.py.
     for ev in body:
         assert set(ev.keys()) == {"lap", "attacker_id", "victim_id", "type"}
         assert ev["type"] in {"undercut", "overcut"}
