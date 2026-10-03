@@ -245,6 +245,9 @@ class LapTime(Base):
     tyre_life: Mapped[int | None] = mapped_column(Integer)
     is_pit_out: Mapped[bool] = mapped_column(nullable=False, default=False)
     is_pit_in: Mapped[bool] = mapped_column(nullable=False, default=False)
+    # When the lap started (OpenF1 ``date_start``). Gap-to-leader needs these
+    # line-crossing times; summed lap_time_ms can't see laps OpenF1 left untimed.
+    date_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     session: Mapped[Session] = relationship(back_populates="laps")
     driver: Mapped[Driver] = relationship()

@@ -191,28 +191,20 @@ class RaceAnalyser:
         """
         Cumulative time gap to the race leader at each lap.
 
+        Built on :func:`lap_end_times`, so a driver with a missing or null
+        lap is still compared over the same laps as everyone else.
+
         Returns
         -------
         DataFrame with ``lap_number`` as index, one column per
         ``driver_number``, values = gap in seconds (leader = 0.0).
+        NaN where the driver has no completion time for that lap.
         """
-        df = self._laps.dropna(subset=["lap_duration"]).copy()
-        df = df[df["lap_duration"] > 0]
-        if df.empty:
+        ends = lap_end_times(self._laps)
+        if ends.empty:
             return pd.DataFrame()
-        df = df.sort_values(["driver_number", "lap_number"])
-
-        # Cumulative race time per driver
-        df["cum_time"] = df.groupby("driver_number")["lap_duration"].cumsum()
-        pivot = df.pivot_table(
-            index="lap_number",
-            columns="driver_number",
-            values="cum_time",
-            aggfunc="last",
-        )
-        # Gap = driver's cum_time minus the leader's cum_time at each lap
-        leader_time = pivot.min(axis=1)
-        gap = pivot.sub(leader_time, axis=0)
+        # The leader on lap N is whoever completed lap N first.
+        gap = ends.sub(ends.min(axis=1), axis=0).round(3)
         gap.index.name = "lap_number"
         return gap.sort_index()
 
@@ -426,6 +418,83 @@ class RaceAnalyser:
         ``lap_count``.
         """
         return compute_pace_summary(self._clean)
+
+
+# ------------------------------------------------------------------
+# Lap completion times
+# ------------------------------------------------------------------
+
+def lap_end_times(laps: pd.DataFrame) -> pd.DataFrame:
+    """
+    When each driver completed each lap, on a clock shared by every driver.
+
+    Summing each driver's own ``lap_duration`` values is not enough: OpenF1
+    leaves some laps without a duration (lap 1, some pit laps) or out
+    altogether, and a driver missing one lap ends up a whole lap time ahead.
+
+    With ``date_start`` timestamps (OpenF1 ``/laps``), a lap ends at
+    ``date_start + lap_duration``, else when the driver's next lap starts,
+    else ``lap_duration`` after the previous lap ended. These are real
+    line-crossing times, so they also capture the spread from laps nobody
+    has a duration for.
+
+    Without timestamps, durations are summed after filling a driver's missing
+    lap with the median of the other drivers' times on that lap. A lap with
+    no times at all adds nothing for anyone and gets no value.
+
+    Returns
+    -------
+    DataFrame indexed by ``lap_number`` with one column per ``driver_number``;
+    values are seconds since a common origin (only differences between
+    drivers on the same lap are meaningful). NaN where the driver has no
+    completion time for that lap, including laps after their last timed lap.
+    """
+    if laps.empty:
+        return pd.DataFrame()
+    df = laps.dropna(subset=["driver_number", "lap_number"]).copy()
+    df["lap_number"] = df["lap_number"].astype(int)
+    df = df[df["lap_number"] > 0]
+    duration = pd.to_numeric(df["lap_duration"], errors="coerce")
+    df["lap_duration"] = duration.where(duration > 0)
+    if df.empty or df["lap_duration"].isna().all():
+        return pd.DataFrame()
+
+    laps_idx = pd.RangeIndex(1, int(df["lap_number"].max()) + 1, name="lap_number")
+    drivers = sorted(df["driver_number"].unique())
+
+    def grid(col: str) -> pd.DataFrame:
+        # groupby().last() skips NaN, so a duplicated row can't blank a value.
+        return (
+            df.groupby(["lap_number", "driver_number"])[col].last()
+            .unstack("driver_number")
+            .reindex(index=laps_idx, columns=drivers)
+        )
+
+    durations = grid("lap_duration")
+
+    starts = None
+    if "date_start" in df.columns:
+        stamps = pd.to_datetime(df["date_start"], utc=True, errors="coerce")
+        if stamps.notna().any():
+            df["start_sec"] = (stamps - stamps.min()).dt.total_seconds()
+            starts = grid("start_sec")
+
+    if starts is not None:
+        ends = (starts + durations).fillna(starts.shift(-1))
+        for lap in laps_idx[1:]:
+            ends.loc[lap] = ends.loc[lap].fillna(ends.loc[lap - 1] + durations.loc[lap])
+    else:
+        field = durations.median(axis=1)
+        filled = durations.apply(lambda col: col.fillna(field)).fillna(0.0)
+        ends = filled.cumsum().where(field.notna(), axis=0)
+        # Don't extend a driver past their last timed lap (retired, or the
+        # untimed final lap OpenF1 often leaves).
+        last_timed = durations.apply(pd.Series.last_valid_index).to_numpy(dtype=float)
+        ends = ends.where(np.less_equal.outer(laps_idx.to_numpy(), last_timed))
+
+    ends = ends.dropna(how="all").dropna(axis=1, how="all")
+    ends.columns.name = "driver_number"
+    return ends
 
 
 # ------------------------------------------------------------------

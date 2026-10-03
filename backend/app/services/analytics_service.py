@@ -6,7 +6,8 @@ here is a thin adapter that pulls ``lap_times`` / ``session_drivers`` /
 ``race_results`` from Postgres and shapes them into the three DataFrames
 ``RaceAnalyser`` expects:
 
-    laps     : driver_number, lap_number, lap_duration, is_pit_out_lap
+    laps     : driver_number, lap_number, lap_duration, is_pit_out_lap,
+               date_start
     stints   : driver_number, stint_number, compound, lap_start, lap_end
     position : driver_number, position, date
 
@@ -16,9 +17,9 @@ Notes
 - Our DB has no telemetry traces (only lap_times) — compare endpoints
   fetch live from OpenF1 via :mod:`app.services.compare_service`.
 - The DB only has each driver's FINAL classification in ``race_results``,
-  not their per-lap position. We synthesise a per-lap position table by
-  cumulative race time, derived from lap_durations — sufficient for
-  ``RaceAnalyser`` undercut/overcut detection.
+  not their per-lap position. We synthesise a per-lap position table from
+  lap completion times (:func:`src.race_engine.lap_end_times`) — sufficient
+  for ``RaceAnalyser`` undercut/overcut detection.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import UpstreamError
 from app.db.models import LapTime, SessionDriver
 from app.db.models import Session as SessionRow
-from src.race_engine import RaceAnalyser
+from src.race_engine import RaceAnalyser, lap_end_times
 
 
 async def _load_car_number_map(
@@ -62,6 +63,7 @@ async def _load_laps_df(
                 LapTime.is_pit_in,
                 LapTime.compound,
                 LapTime.tyre_life,
+                LapTime.date_start,
             ).where(LapTime.session_id == session_id)
         )
     ).all()
@@ -69,7 +71,7 @@ async def _load_laps_df(
         return pd.DataFrame()
     df = pd.DataFrame(rows, columns=[
         "driver_id", "lap_number", "lap_time_ms",
-        "is_pit_out", "is_pit_in", "compound", "tyre_life",
+        "is_pit_out", "is_pit_in", "compound", "tyre_life", "date_start",
     ])
     df["driver_number"] = df["driver_id"].map(drv_map)
     df = df.dropna(subset=["driver_number"]).copy()
@@ -81,7 +83,7 @@ async def _load_laps_df(
     df["compound"] = df["compound"].map(lambda v: v.value if hasattr(v, "value") else str(v))
     return df[[
         "driver_number", "lap_number", "lap_duration",
-        "is_pit_out_lap", "compound", "tyre_life",
+        "is_pit_out_lap", "compound", "tyre_life", "date_start",
     ]].sort_values(["driver_number", "lap_number"]).reset_index(drop=True)
 
 
@@ -143,35 +145,27 @@ async def _load_session_start(
 def _synthesise_position_df(
     laps_df: pd.DataFrame, session_start: datetime
 ) -> pd.DataFrame:
-    """Build a per-lap position table from cumulative race time.
+    """Build a per-lap position table from lap completion times.
 
     We don't store OpenF1 ``/position`` rows in the DB, so reconstruct an
-    equivalent: for each lap N, the driver with the smallest cumulative
-    race time after N laps is in P1, the next is P2, etc.
+    equivalent: for each lap N, the driver who completed lap N first is in
+    P1, the next is P2, etc.
 
     Returns
     -------
     DataFrame with one row per (driver_number, lap_number):
         driver_number, position, date
     """
-    if laps_df.empty:
-        return pd.DataFrame(columns=["driver_number", "position", "date"])
-
-    df = laps_df.dropna(subset=["lap_duration"]).copy()
-    df = df[df["lap_duration"] > 0]
-    df = df.sort_values(["driver_number", "lap_number"])
-    df["cum_time"] = df.groupby("driver_number")["lap_duration"].cumsum()
-
+    columns = ["driver_number", "position", "date"]
     rows: list[dict] = []
-    for lap_n, lap_grp in df.groupby("lap_number"):
-        ranked = lap_grp.sort_values("cum_time").reset_index(drop=True)
-        for pos, r in enumerate(ranked.itertuples(index=False), start=1):
+    for lap, lap_ends in lap_end_times(laps_df).iterrows():
+        for pos, (drv, sec) in enumerate(lap_ends.dropna().sort_values().items(), start=1):
             rows.append({
-                "driver_number": int(r.driver_number),
+                "driver_number": int(drv),
                 "position": int(pos),
-                "date": session_start + timedelta(seconds=float(r.cum_time)),
+                "date": session_start + timedelta(seconds=float(sec)),
             })
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=columns)
 
 
 async def build_analyser(db: AsyncSession, session_id: int) -> RaceAnalyser:

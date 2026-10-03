@@ -801,6 +801,7 @@ GraphiQL is served at `GET /graphql` when `ENV=local`.
 | 0006 | [`0006_circuit_geometry.py`](backend/alembic/versions/0006_circuit_geometry.py) | `circuits.x` + `circuits.y` — JSONB coordinate arrays for track-map overlays |
 | 0007 | [`0007_car_telemetry.py`](backend/alembic/versions/0007_car_telemetry.py) | `car_telemetry` table (composite PK · JSONB samples · lap cache) + `sessions.telemetry_fetched_at` |
 | 0008 | [`0008_circuit_corners.py`](backend/alembic/versions/0008_circuit_corners.py) | `circuits.corners` JSONB + `circuits.length_km` — authoritative FastF1 turn positions (distance from S/F line) used for corner-performance analysis |
+| 0009 | [`0009_lap_date_start.py`](backend/alembic/versions/0009_lap_date_start.py) | `lap_times.date_start` — OpenF1 lap start time; gap-to-leader is built from these line-crossing times (re-hydrate to backfill) |
 
 ### 4. The five agentic-AI patterns
 
@@ -1523,19 +1524,20 @@ railway run python -m app.etl refresh-stats --all-seasons
 | Empty leaderboard | Session not hydrated | `python -m app.etl hydrate --year 2024 --gp "..." --session R` |
 | Compare chart blank, "503 Service Unavailable" | Session hydrated with synthetic session_key | Re-hydrate against real OpenF1: `python -m app.etl hydrate --year 2024 --gp "..." --session Q` |
 | Compare slow (1–2 s) despite data present | Telemetry not pre-cached | `python -m app.etl fetch-telemetry --session-id <id>` or use Pipeline page |
+| Race GAP column / gap chart disagree with the finishing order | `lap_times.date_start` empty (hydrated before migration 0009), so gaps fall back to summed lap times, which miss lap 1 (OpenF1 leaves it untimed) | `make migrate`, then re-hydrate the weekend: `python -m app.etl hydrate --year 2026 --gp "..." --session R` |
 | Corner Performance shows only 5–6 corners | `circuits.corners` not seeded — runtime fell back to speed-minima detection | `make seed-corners` (or `python -m app.etl seed-circuit-corners`) |
 
 ### Migration runbook
 
-Add the next migration (#9):
+Add the next migration (#10):
 
 ```bash
 cd backend
 alembic revision -m "add_new_feature"
-# Edit the new file in alembic/versions/0009_*.py
+# Edit the new file in alembic/versions/0010_*.py
 alembic upgrade head                       # apply locally
 pytest tests/test_schema.py -v             # verify table shape
-git add alembic/versions/0009_*.py app/db/models.py
+git add alembic/versions/0010_*.py app/db/models.py
 git commit -m "feat(db): add new feature"
 ```
 

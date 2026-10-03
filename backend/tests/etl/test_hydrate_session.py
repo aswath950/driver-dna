@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
@@ -245,6 +246,29 @@ def test_sync_results_without_classification_leaves_status_unknown(captured_upse
     row = captured_upsert["rows"][101]
     assert (row["position"], row["grid"], row["status"], row["points"]) == (1, 3, None, 25)
     assert "status" not in captured_upsert["update_cols"]
+
+
+def test_sync_laps_stores_lap_start_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gap to leader is computed from lap start times, so hydrate must keep them."""
+    box: dict[str, Any] = {}
+
+    def fake_upsert(db, table, *, rows, conflict_cols, update_cols=None):
+        box["rows"], box["update_cols"] = rows, list(update_cols or [])
+        return len(rows)
+
+    monkeypatch.setattr(hydrate_session, "upsert_many", fake_upsert)
+    hydrator = SessionHydrator.__new__(SessionHydrator)  # no DB needed: upsert is captured
+    hydrator.db = None
+    laps = pd.DataFrame([
+        {"driver_number": 1, "lap_number": 1, "lap_duration": None,
+         "is_pit_out_lap": True, "date_start": None},
+        {"driver_number": 1, "lap_number": 2, "lap_duration": 78.55,
+         "is_pit_out_lap": False, "date_start": "2099-04-01T15:01:30.25+00:00"},
+    ])
+    hydrator._sync_laps(1, laps, pd.DataFrame(), {1: 101})
+    starts = {r["lap_number"]: r["date_start"] for r in box["rows"]}
+    assert starts == {1: None, 2: datetime(2099, 4, 1, 15, 1, 30, 250000, tzinfo=UTC)}
+    assert "date_start" in box["update_cols"]
 
 
 def test_session_type_mapping() -> None:

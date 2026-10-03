@@ -387,8 +387,13 @@ class SessionHydrator:
                     tyre_life = age_at_start + (lap_n - int(lap_start))
                     compound_lookup[(drv, lap_n)] = (comp, tyre_life)
 
+        starts = (
+            pd.to_datetime(laps_df["date_start"], utc=True, errors="coerce")
+            if "date_start" in laps_df.columns
+            else pd.Series(pd.NaT, index=laps_df.index)
+        )
         rows: list[dict[str, Any]] = []
-        for _, lap in laps_df.iterrows():
+        for (_, lap), date_start in zip(laps_df.iterrows(), starts):
             drv = lap.get("driver_number")
             lap_n = lap.get("lap_number")
             dur = lap.get("lap_duration")
@@ -416,6 +421,7 @@ class SessionHydrator:
                 "tyre_life": tyre_life,
                 "is_pit_out": is_pit_out,
                 "is_pit_in": False,  # OpenF1 doesn't expose this directly
+                "date_start": None if pd.isna(date_start) else date_start.to_pydatetime(),
             })
         return upsert_many(
             self.db,
@@ -424,6 +430,7 @@ class SessionHydrator:
             conflict_cols=["session_id", "driver_id", "lap_number"],
             update_cols=[
                 "lap_time_ms", "compound", "tyre_life", "is_pit_out", "is_pit_in",
+                "date_start",
             ],
         )
 
