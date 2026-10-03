@@ -1,8 +1,12 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { env } from "@/lib/env";
+import { problemDetail, readSSE, type SSEFrame } from "@/lib/sse";
+
+// Mirrors the backend's RaceChatRequest.message max_length.
+const MAX_MESSAGE_CHARS = 2000;
 
 type Event =
   | { type: "token"; delta: string }
@@ -23,6 +27,9 @@ export function RaceChatStream({ sessionId }: { sessionId: number }) {
   const [running, setRunning] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  // Stop the stream (and the server-side LLM loop) when the panel unmounts.
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   async function ask() {
     if (!message.trim() || running) return;
     setRunning(true);
@@ -38,26 +45,16 @@ export function RaceChatStream({ sessionId }: { sessionId: number }) {
         body: JSON.stringify({ session_id: sessionId, message }),
         signal: ac.signal,
       });
-      if (!res.body) {
-        setEvents([{ type: "error", detail: "No response body" }]);
+      // Rate limit (429), spend cap (503) and validation (422) errors arrive as
+      // RFC 7807 JSON before any stream starts — surface them.
+      if (!res.ok) {
+        setEvents([{ type: "error", detail: await problemDetail(res) }]);
         return;
       }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        // SSE events are separated by a blank line.
-        const blocks = buffer.split("\n\n");
-        buffer = blocks.pop() ?? "";
-        for (const block of blocks) {
-          const ev = parseSSE(block);
-          if (ev) setEvents((prev) => [...prev, ev]);
-        }
-      }
+      await readSSE(res, (frame) => {
+        const ev = toEvent(frame);
+        if (ev) setEvents((prev) => [...prev, ev]);
+      });
     } catch (e) {
       if (!(e instanceof DOMException && e.name === "AbortError")) {
         setEvents((prev) => [...prev, { type: "error", detail: String(e) }]);
@@ -82,6 +79,8 @@ export function RaceChatStream({ sessionId }: { sessionId: number }) {
           className="flex-1 border-2 border-white/40 bg-transparent px-3 py-2 text-white outline-none focus:border-white"
           onKeyDown={(e) => e.key === "Enter" && ask()}
           disabled={running}
+          maxLength={MAX_MESSAGE_CHARS}
+          aria-label="Question about this race"
         />
         <Button onClick={ask} disabled={running}>
           {running ? "…" : "Ask"}
@@ -112,18 +111,11 @@ export function RaceChatStream({ sessionId }: { sessionId: number }) {
   );
 }
 
-function parseSSE(block: string): Event | null {
-  let ev: string | null = null;
-  const dataLines: string[] = [];
-  for (const line of block.split("\n")) {
-    if (line.startsWith("event:")) ev = line.slice(6).trim();
-    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-  }
-  if (!ev) return null;
-  const data = dataLines.join("\n");
+function toEvent({ event, data }: SSEFrame): Event | null {
+  if (!event) return null;
   try {
     const parsed = JSON.parse(data);
-    switch (ev) {
+    switch (event) {
       case "token":
         return { type: "token", delta: parsed.delta ?? "" };
       case "tool_call":
