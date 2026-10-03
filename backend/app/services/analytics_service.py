@@ -9,7 +9,7 @@ here is a thin adapter that pulls ``lap_times`` / ``session_drivers`` /
     laps     : driver_number, lap_number, lap_duration, is_pit_out_lap,
                date_start
     stints   : driver_number, stint_number, compound, lap_start, lap_end
-    position : driver_number, position, date
+    position : driver_number, lap_number, position, date
 
 Notes
 -----
@@ -151,17 +151,21 @@ def _synthesise_position_df(
     equivalent: for each lap N, the driver who completed lap N first is in
     P1, the next is P2, etc.
 
+    Rows carry ``lap_number`` so ``RaceAnalyser`` can use them directly: the
+    laps frame has ``date_start`` but no ``date`` column to match against.
+
     Returns
     -------
     DataFrame with one row per (driver_number, lap_number):
-        driver_number, position, date
+        driver_number, lap_number, position, date
     """
-    columns = ["driver_number", "position", "date"]
+    columns = ["driver_number", "lap_number", "position", "date"]
     rows: list[dict] = []
     for lap, lap_ends in lap_end_times(laps_df).iterrows():
         for pos, (drv, sec) in enumerate(lap_ends.dropna().sort_values().items(), start=1):
             rows.append({
                 "driver_number": int(drv),
+                "lap_number": int(lap),
                 "position": int(pos),
                 "date": session_start + timedelta(seconds=float(sec)),
             })

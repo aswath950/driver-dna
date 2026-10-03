@@ -32,7 +32,8 @@ class RaceAnalyser:
         Must contain at least ``driver_number``, ``stint_number``,
         ``compound``, ``lap_start``, ``lap_end``.
     position : pd.DataFrame
-        Must contain at least ``driver_number``, ``position``, ``date``.
+        Must contain at least ``driver_number``, ``position``, and either
+        ``date`` (matched to a ``date`` column on *laps*) or ``lap_number``.
     """
 
     def __init__(
@@ -70,11 +71,26 @@ class RaceAnalyser:
         Derive a (driver_number, lap_number) → position mapping.
 
         The position endpoint gives time-stamped rows.  We pick the
-        latest position entry per driver per lap.
+        latest position entry per driver per lap.  A position frame that
+        already carries ``lap_number`` (one row per completed lap) is used
+        as-is.
         """
         pos = self._position.copy()
         if pos.empty:
             return pd.DataFrame(columns=["driver_number", "lap_number", "position"])
+
+        if "lap_number" in pos.columns:
+            pos = pos.dropna(subset=["driver_number", "lap_number", "position"])
+            if "date" in pos.columns:
+                pos = pos.sort_values("date")
+            # No forward-fill here: a driver without a row has not completed
+            # that lap (retired or lapped), and carrying their last position
+            # forward would rank them against cars still running.
+            return (
+                pos.groupby(["driver_number", "lap_number"])["position"]
+                .last()
+                .reset_index()
+            )
 
         # Merge lap timestamps so we can assign each position row to a lap
         # Fallback: build a position-per-lap by picking the last reported
