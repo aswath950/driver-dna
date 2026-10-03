@@ -31,6 +31,12 @@ _TABLES_IN_FK_ORDER = [
 ]
 
 
+@pytest.fixture(scope="package", autouse=True)
+def _ensure_seeded() -> None:
+    """Override the suite-wide seed: every ETL test starts from ``clean_db``'s
+    TRUNCATE, so seeding a full race weekend first would be thrown away."""
+
+
 @pytest.fixture(scope="session")
 def engine() -> sa.Engine:
     eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
