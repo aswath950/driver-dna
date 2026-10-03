@@ -16,9 +16,9 @@ def test_list_drivers_default(client: TestClient) -> None:
 
 
 def test_list_drivers_filtered_by_season(client: TestClient) -> None:
-    # Seeded race_results live in the two most-recent seasons (2025/2026); filter
-    # by one that actually has results so the season join returns rows.
-    r = client.get("/api/v1/drivers?season=2025&limit=50")
+    # Seeded race_results live only in the real 2026 season; filter by it so
+    # the season join returns rows.
+    r = client.get("/api/v1/drivers?season=2026&limit=50")
     assert r.status_code == 200
     body = r.json()
     assert len(body["data"]) > 0
@@ -51,7 +51,7 @@ def test_drivers_cursor_paginates(client: TestClient) -> None:
 
 
 def test_driver_stats_happy(client: TestClient) -> None:
-    r = client.get("/api/v1/drivers/1/stats?season=2024")
+    r = client.get("/api/v1/drivers/1/stats?season=2026")
     assert r.status_code == 200
     body = r.json()
     assert body["driver_id"] == 1
@@ -65,7 +65,7 @@ def test_driver_stats_missing_season_param(client: TestClient) -> None:
 
 
 def test_driver_stats_unknown_driver(client: TestClient) -> None:
-    r = client.get("/api/v1/drivers/999999/stats?season=2024")
+    r = client.get("/api/v1/drivers/999999/stats?season=2026")
     assert r.status_code == 404
 
 
@@ -75,7 +75,7 @@ def test_driver_stats_no_data_for_season(client: TestClient) -> None:
 
 
 def test_standings_happy(client: TestClient) -> None:
-    r = client.get("/api/v1/standings?season=2024")
+    r = client.get("/api/v1/standings?season=2026")
     assert r.status_code == 200
     body = r.json()
     assert isinstance(body, list)

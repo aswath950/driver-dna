@@ -70,21 +70,20 @@ def test_introspection_lists_all_types(client: TestClient) -> None:
 
 
 def test_seasons_query_orders_desc_and_limits(client: TestClient) -> None:
-    # `first` is honoured and rows come back newest-year-first. We deliberately
-    # avoid asserting a fixed total: the seed spans 2015..2026 (12 seasons) and
-    # the ETL tests transiently insert future-year sentinel seasons (e.g. 2099),
-    # so an exact count is brittle in a full-suite run.
-    body = _post(client, "{ seasons(first: 5) { year } }")
+    # `first` is honoured and rows come back newest-year-first. The seed now
+    # provides exactly one real season (2026); other ETL tests may transiently
+    # insert sentinel seasons (e.g. 2099), so we don't assert an exact total.
+    body = _post(client, "{ seasons(first: 1) { year } }")
     years = [s["year"] for s in body["data"]["seasons"]]
-    assert len(years) == 5
+    assert len(years) == 1
     assert years == sorted(years, reverse=True)
-    assert len(set(years)) == 5  # no duplicates
+    assert len(set(years)) == len(years)  # no duplicates
 
-    # The current seed's most-recent real seasons are present.
+    # The current seed's real season is present.
     all_years = {
         s["year"] for s in _post(client, "{ seasons(first: 50) { year } }")["data"]["seasons"]
     }
-    assert {2024, 2025, 2026}.issubset(all_years)
+    assert 2026 in all_years
 
 
 def test_session_lookup_404_returns_null(client: TestClient) -> None:
@@ -95,7 +94,7 @@ def test_session_lookup_404_returns_null(client: TestClient) -> None:
 def test_driver_stats_query(client: TestClient) -> None:
     body = _post(
         client,
-        "{ driverStats(driverId: \"1\", season: 2024) { wins points } }",
+        "{ driverStats(driverId: \"1\", season: 2026) { wins points } }",
     )
     stats = body["data"]["driverStats"]
     assert stats["wins"] >= 0
@@ -105,7 +104,7 @@ def test_driver_stats_query(client: TestClient) -> None:
 def test_standings_ordered_desc(client: TestClient) -> None:
     body = _post(
         client,
-        "{ standings(season: 2024) { position points driver { code } } }",
+        "{ standings(season: 2026) { position points driver { code } } }",
     )
     rows = body["data"]["standings"]
     assert len(rows) > 0
@@ -179,10 +178,10 @@ def sql_recorder() -> Iterator[list[str]]:
 def test_n_plus_1_killed_by_dataloader(
     client: TestClient, sql_recorder: list[str]
 ) -> None:
-    """``sessionResults`` returns 20 rows, each with nested driver + team.
+    """``sessionResults`` returns 22 rows, each with nested driver + team.
 
-    Without DataLoaders this would issue 1 (results) + 20 (drivers) + 20
-    (teams) = 41 queries. The repository eager-loads + the resolver builds
+    Without DataLoaders this would issue 1 (results) + 22 (drivers) + 22
+    (teams) = 45 queries. The repository eager-loads + the resolver builds
     the Driver/Team directly from the joined row, so the count must be a
     handful (1-3) regardless of row count.
 
@@ -204,7 +203,7 @@ def test_n_plus_1_killed_by_dataloader(
         """,
     )
     rows = body["data"]["sessionResults"]
-    assert len(rows) == 20
+    assert len(rows) == 22
 
     # Filter to actual data SQL (skip ROLLBACK/BEGIN/SAVEPOINT/SELECT 1).
     data_sql = [

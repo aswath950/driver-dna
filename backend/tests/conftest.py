@@ -1,12 +1,49 @@
 """Top-level test conftest.
 
-Re-exports the ``client`` fixture from ``tests/api/conftest.py`` so any
-test in the suite can request it without import gymnastics. The fixture
-swaps the global async engine + session factory for a per-test NullPool
-engine so middleware writes (Phase 10's UserSessionMiddleware) don't
-trip the cross-event-loop guard in asyncpg.
+Two jobs, and the order of the statements below is load-bearing.
+
+1. Redirect the global settings object at a dedicated test database *before*
+   anything imports ``app.db.session``, which builds its engine at import time.
+   The suite truncates tables and re-hydrates from OpenF1, so it must never be
+   pointed at the development database. See ``tests/db_setup.py``.
+
+2. Re-export the ``client`` fixture from ``tests/api/conftest.py`` so any test
+   in the suite can request it without import gymnastics. The fixture swaps the
+   global async engine + session factory for a per-test NullPool engine so
+   middleware writes (Phase 10's UserSessionMiddleware) don't trip the
+   cross-event-loop guard in asyncpg.
 """
 
 from __future__ import annotations
 
-from tests.api.conftest import _ensure_seeded, client  # noqa: F401
+from collections.abc import Iterator
+
+import pytest
+import sqlalchemy as sa
+
+from tests.db_setup import (
+    ensure_database_exists,
+    migrate_to_head,
+    redirect_settings_to_test_database,
+)
+
+# MUST run before the `tests.api.conftest` import below, which pulls in
+# app.db.session (engine built at import) and app.main (whole app constructed).
+TEST_DATABASE_URL, TEST_DATABASE_URL_SYNC = redirect_settings_to_test_database()
+
+from tests.api.conftest import _ensure_seeded, client  # noqa: E402,F401
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _test_database() -> Iterator[None]:
+    """Create the test database if needed and bring it to head.
+
+    Session-scoped and autouse so it lands before the package-scoped
+    ``_ensure_seeded`` fixtures that hydrate data into it.
+    """
+    try:
+        ensure_database_exists(TEST_DATABASE_URL_SYNC)
+    except sa.exc.OperationalError as e:
+        pytest.skip(f"Postgres not reachable: {e}")
+    migrate_to_head()
+    yield

@@ -1,8 +1,14 @@
 """Shared API-test fixtures.
 
-The API tests run against the seeded Postgres (loaded by Phase 3's
-``test_query_plans.py`` conftest). If lap_times is empty here — e.g.
-because the ETL tests just truncated everything — we re-seed.
+The API tests run against a Postgres seeded with real 2026 Australian Grand
+Prix data. If lap_times is empty here — e.g. because the ETL tests just
+truncated everything, or this is a fresh CI Postgres — we hydrate it via a
+live OpenF1 call, the same one `backend/scripts/seed_australian_gp_2026.sh`
+uses for local dev.
+
+That hydrate lands in the dedicated test database, not the development one:
+the root conftest repoints ``settings`` before this module is imported, so the
+engines built here already target it.
 
 The async engine in ``app.db.session`` caches connections across the
 process; ``TestClient`` runs each request on a fresh event-loop portal,
@@ -23,46 +29,27 @@ from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 from app.db.session import get_db
+from app.etl import hydrate_session, refresh_driver_stats
 from app.main import app
-from tests.test_query_plans import SEED_SQL_PATH  # reuse the same seed file
-
-_SEQUENCE_BUMP = """
-SELECT setval(pg_get_serial_sequence(table_name, 'id'),
-              COALESCE((SELECT MAX(id) FROM only_table), 1), true)
-FROM (VALUES
-  ('seasons'), ('circuits'), ('events'), ('sessions'),
-  ('teams'), ('drivers'), ('race_results'), ('lap_times')
-) AS t(table_name),
-LATERAL (SELECT 0 AS only_table) z
-"""
 
 
 @pytest.fixture(scope="package", autouse=True)
 def _ensure_seeded() -> None:
+    # Checked independently, not as one combined condition: each test
+    # subpackage (api, etl, graphql, llm, ...) gets its own instance of this
+    # package-scoped fixture, all sharing the same live Postgres. One
+    # package's fresh hydrate can leave lap_times populated while
+    # driver_stats — last touched by a *different* package's instance, or
+    # wiped by tests/etl's clean_db fixture in between — is still empty.
     engine = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
     with engine.connect() as conn:
-        n = conn.scalar(sa.text("SELECT COUNT(*) FROM lap_times")) or 0
-    if n < 100_000:
-        sql = SEED_SQL_PATH.read_text()
-        raw = engine.raw_connection()
-        try:
-            raw.cursor().execute(sql)
-            raw.commit()
-        finally:
-            raw.close()
-
-    # The seed inserts rows with explicit IDs (1..N) via plain INSERTs, which
-    # leaves the SERIAL sequences at 1. Any subsequent fixture INSERT then
-    # collides. Bump each sequence past its current MAX(id).
-    with engine.begin() as conn:
-        for table in (
-            "seasons", "circuits", "events", "sessions",
-            "teams", "drivers", "race_results", "lap_times",
-        ):
-            conn.execute(sa.text(
-                f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
-                f"COALESCE((SELECT MAX(id) FROM {table}), 1), true)"
-            ))
+        laps = conn.scalar(sa.text("SELECT COUNT(*) FROM lap_times")) or 0
+        stats = conn.scalar(sa.text("SELECT COUNT(*) FROM driver_stats")) or 0
+    if laps == 0:
+        hydrate_session.run(year=2026, grand_prix="Australian Grand Prix")
+        stats = 0  # hydrate never writes driver_stats; force the refresh below
+    if stats == 0:
+        refresh_driver_stats.run(season_year=2026)
 
 
 @pytest.fixture()
