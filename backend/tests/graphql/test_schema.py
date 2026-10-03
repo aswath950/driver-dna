@@ -204,7 +204,7 @@ def test_n_plus_1_killed_by_dataloader(
     )
     rows = body["data"]["sessionResults"]
     # Enough rows that an N+1 would show; the exact count is the snapshot's.
-    assert len(rows) == len(client.get("/api/v1/sessions/1/results").json()["data"])
+    assert len(rows) == len(client.get("/api/v1/sessions/1/results").json())
     assert len(rows) >= 10
 
     # Filter to actual data SQL (skip ROLLBACK/BEGIN/SAVEPOINT/SELECT 1).
