@@ -7,16 +7,23 @@ asserting row counts and — critically — that a second run is a no-op.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from typing import Any
 
+import pandas as pd
 import pytest
 import responses
 import sqlalchemy as sa
 
 from app.db.models import CompoundType, SessionType
 from app.etl import hydrate_session, refresh_driver_stats
-from app.etl.hydrate_session import _points_for, _to_compound, _to_session_type
+from app.etl.hydrate_session import (
+    SessionHydrator,
+    _points_for,
+    _to_compound,
+    _to_session_type,
+)
 
 OPENF1_BASE = "https://api.openf1.org/v1"
 
@@ -82,6 +89,13 @@ _MOCK_POSITION = [
     {"driver_number": 44, "position": 2, "date": "2099-04-01T17:00:00+00:00",
      "session_key": _SESSION_KEY_RACE},
 ]
+# Official classification (/session_result) — agrees with the last position rows.
+_MOCK_SESSION_RESULT = [
+    {"driver_number": 1,  "position": 1, "dnf": False, "dns": False, "dsq": False,
+     "number_of_laps": 5, "session_key": _SESSION_KEY_RACE},
+    {"driver_number": 44, "position": 2, "dnf": False, "dns": False, "dsq": False,
+     "number_of_laps": 5, "session_key": _SESSION_KEY_RACE},
+]
 
 
 _ROUTES = {
@@ -91,6 +105,7 @@ _ROUTES = {
     "laps":     _MOCK_LAPS,
     "stints":   _MOCK_STINTS,
     "position": _MOCK_POSITION,
+    "session_result": _MOCK_SESSION_RESULT,
 }
 
 
@@ -115,11 +130,121 @@ def mocked_openf1() -> Iterator[responses.RequestsMock]:
 # ---------------------------------------------------------------------------
 
 
-def test_points_table_for_top_10() -> None:
-    assert _points_for(1) == 25
-    assert _points_for(10) == 1
-    assert _points_for(11) == 0
-    assert _points_for(None) == 0
+def test_points_grand_prix_table() -> None:
+    assert _points_for(1, SessionType.R) == 25
+    assert _points_for(10, SessionType.R) == 1
+    assert _points_for(11, SessionType.R) == 0
+    assert _points_for(None, SessionType.R) == 0
+
+
+def test_points_sprint_table() -> None:
+    """Sprints score 8-7-6-5-4-3-2-1, not the Grand Prix table."""
+    assert [_points_for(p, SessionType.S) for p in range(1, 10)] == [8, 7, 6, 5, 4, 3, 2, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "type_", [SessionType.Q, SessionType.SQ, SessionType.FP1, SessionType.FP2, SessionType.FP3]
+)
+def test_points_non_scoring_sessions(type_: SessionType) -> None:
+    assert _points_for(1, type_) == 0
+
+
+# --- _sync_results, unit level: capture what would be upserted ---------------
+
+
+@pytest.fixture()
+def captured_upsert(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    box: dict[str, Any] = {}
+
+    def fake_upsert(db, table, *, rows, conflict_cols, update_cols=None):
+        box["rows"] = {r["driver_id"]: r for r in rows}
+        box["update_cols"] = list(update_cols or [])
+        return len(box["rows"])
+
+    monkeypatch.setattr(hydrate_session, "upsert_many", fake_upsert)
+    return box
+
+
+def _sync(type_: SessionType, position: list[dict], result: list[dict]) -> None:
+    hydrator = SessionHydrator.__new__(SessionHydrator)  # no DB needed: upsert is captured
+    hydrator.db = None
+    position_df = pd.DataFrame(position)
+    if not position_df.empty:
+        position_df["date"] = pd.to_datetime(position_df["date"])
+    hydrator._sync_results(
+        session_id=1,
+        position_df=position_df,
+        laps_df=pd.DataFrame(),
+        result_df=pd.DataFrame(result),
+        num_to_driver_id={1: 101, 44: 144, 16: 116},
+        type_=type_,
+    )
+
+
+def _pos(drv: int, position: int, minute: int) -> dict:
+    return {"driver_number": drv, "position": position, "date": f"2099-04-01T15:{minute:02d}:00Z"}
+
+
+def _res(drv: int, position: int | None, **flags: bool) -> dict:
+    return {"driver_number": drv, "position": position,
+            "dnf": flags.get("dnf", False), "dns": flags.get("dns", False),
+            "dsq": flags.get("dsq", False)}
+
+
+def test_sync_results_uses_official_classification(captured_upsert: dict) -> None:
+    """A post-race penalty: live order VER P1, official classification VER P2."""
+    _sync(
+        SessionType.R,
+        position=[_pos(1, 1, 59), _pos(44, 2, 59)],
+        result=[_res(44, 1), _res(1, 2)],
+    )
+    rows = captured_upsert["rows"]
+    assert (rows[144]["position"], rows[144]["points"], rows[144]["status"]) == (1, 25, "Finished")
+    assert (rows[101]["position"], rows[101]["points"], rows[101]["status"]) == (2, 18, "Finished")
+    assert "status" in captured_upsert["update_cols"]
+
+
+def test_sync_results_flags_dnf_dns_dsq(captured_upsert: dict) -> None:
+    _sync(
+        SessionType.R,
+        # LEC (16) never appears in /position: did not start.
+        position=[_pos(1, 1, 59), _pos(44, 2, 30)],
+        result=[_res(1, None, dsq=True), _res(44, None, dnf=True), _res(16, None, dns=True)],
+    )
+    rows = captured_upsert["rows"]
+    assert rows[101]["status"] == "DSQ" and rows[101]["points"] == 0
+    assert rows[144]["status"] == "DNF" and rows[144]["position"] is None
+    assert rows[116]["status"] == "DNS"  # included despite having no position samples
+
+
+def test_sync_results_classified_retirement_keeps_points(captured_upsert: dict) -> None:
+    """A driver who retires late but is still classified scores by position."""
+    _sync(SessionType.R, position=[], result=[_res(1, 8, dnf=True)])
+    row = captured_upsert["rows"][101]
+    assert (row["position"], row["points"], row["status"]) == (8, 4, "DNF")
+
+
+def test_sync_results_nan_flags_are_false(captured_upsert: dict) -> None:
+    """Missing flags arrive as NaN, and bool(nan) is True — must not read as DNF."""
+    _sync(SessionType.R, position=[], result=[
+        {"driver_number": 1, "position": 1, "dnf": math.nan, "dns": None, "dsq": math.nan},
+    ])
+    assert captured_upsert["rows"][101]["status"] == "Finished"
+
+
+def test_sync_results_sprint_points(captured_upsert: dict) -> None:
+    _sync(SessionType.S, position=[], result=[_res(1, 1), _res(44, 8)])
+    rows = captured_upsert["rows"]
+    assert (rows[101]["points"], rows[144]["points"]) == (8, 1)
+
+
+def test_sync_results_without_classification_leaves_status_unknown(captured_upsert: dict) -> None:
+    """No /session_result data: fall back to the last live position, status NULL,
+    and don't include status in the update so a re-run can't erase a known one."""
+    _sync(SessionType.R, position=[_pos(1, 3, 1), _pos(1, 1, 59)], result=[])
+    row = captured_upsert["rows"][101]
+    assert (row["position"], row["grid"], row["status"], row["points"]) == (1, 3, None, 25)
+    assert "status" not in captured_upsert["update_cols"]
 
 
 def test_session_type_mapping() -> None:
@@ -269,6 +394,29 @@ def test_refresh_driver_stats_after_hydrate(
     by_code: dict[str, tuple[Any, ...]] = {r[0]: tuple(r[1:]) for r in rows}
     assert by_code["VER"] == (1, 1, 25.0)
     assert by_code["HAM"] == (0, 1, 18.0)
+
+
+def test_rehydrate_without_classification_keeps_status(clean_db: sa.Engine) -> None:
+    """First run has /session_result (HAM DNF); a second run while it is
+    temporarily empty must not overwrite that status with NULL."""
+    result_with_dnf = [
+        _MOCK_SESSION_RESULT[0],
+        {**_MOCK_SESSION_RESULT[1], "position": None, "dnf": True},
+    ]
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        # responses serves same-URL registrations in order.
+        for result in (result_with_dnf, []):
+            for path, payload in _ROUTES.items():
+                body = result if path == "session_result" else payload
+                rsps.add(responses.GET, f"{OPENF1_BASE}/{path}", json=body)
+        hydrate_session.run(year=2099, grand_prix="Synthetic Grand Prix", session_type="R")
+        hydrate_session.run(year=2099, grand_prix="Synthetic Grand Prix", session_type="R")
+    with clean_db.connect() as conn:
+        status = conn.scalar(sa.text(
+            "SELECT rr.status FROM race_results rr JOIN drivers d ON d.id = rr.driver_id "
+            "WHERE d.code = 'HAM'"
+        ))
+    assert status == "DNF"
 
 
 def test_hydrate_unknown_session_type_raises(

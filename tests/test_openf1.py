@@ -98,6 +98,50 @@ class TestRequireLive:
 
 
 # ===========================================================================
+# get_session_result (official classification, mocked HTTP)
+# ===========================================================================
+
+class TestGetSessionResult:
+    @responses_lib.activate
+    def test_returns_classification_with_flags(self):
+        responses_lib.add(
+            responses_lib.GET,
+            f"{BASE_URL}/session_result",
+            json=[
+                {"driver_number": 1, "position": 1, "dnf": False, "dns": False,
+                 "dsq": False, "number_of_laps": 58, "session_key": 9999},
+                {"driver_number": 44, "position": None, "dnf": True, "dns": False,
+                 "dsq": False, "number_of_laps": 31, "session_key": 9999},
+            ],
+            status=200,
+        )
+        result = OpenF1Client(mode="historical").get_session_result(session_key=9999)
+        assert list(result["driver_number"]) == [1, 44]
+        assert bool(result.iloc[1]["dnf"]) is True
+        assert pd.isna(result.iloc[1]["position"])
+        assert responses_lib.calls[0].request.params == {"session_key": "9999"}
+
+    @responses_lib.activate
+    def test_missing_flag_columns_are_filled(self):
+        responses_lib.add(
+            responses_lib.GET,
+            f"{BASE_URL}/session_result",
+            json=[{"driver_number": 1, "position": 1, "session_key": 9999}],
+            status=200,
+        )
+        result = OpenF1Client(mode="historical").get_session_result(session_key=9999)
+        for col in ("dnf", "dns", "dsq", "number_of_laps"):
+            assert col in result.columns
+
+    @responses_lib.activate
+    def test_no_classification_returns_empty(self):
+        responses_lib.add(
+            responses_lib.GET, f"{BASE_URL}/session_result", json=[], status=200
+        )
+        assert OpenF1Client(mode="historical").get_session_result(session_key=9999).empty
+
+
+# ===========================================================================
 # get_laps (historical mode, mocked HTTP)
 # ===========================================================================
 
