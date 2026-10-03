@@ -16,10 +16,13 @@ Two jobs, and the order of the statements below is load-bearing.
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 from collections.abc import Iterator
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.engine import make_url
 
 from tests.db_setup import (
     ensure_database_exists,
@@ -33,6 +36,59 @@ from tests.db_setup import (
 TEST_DATABASE_URL, TEST_DATABASE_URL_SYNC = redirect_settings_to_test_database()
 
 from tests.api.conftest import _ensure_seeded, client  # noqa: E402,F401
+
+
+def _database_ips() -> set[str]:
+    """Addresses of the test Postgres — the only non-loopback peer allowed."""
+    ips: set[str] = set()
+    for url in (TEST_DATABASE_URL, TEST_DATABASE_URL_SYNC):
+        host = make_url(url).host
+        if not host:
+            continue
+        try:
+            ips.update(str(info[4][0]) for info in socket.getaddrinfo(host, None))
+        except socket.gaierror:
+            pass
+    return ips
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _block_network() -> Iterator[None]:
+    """Fail any test that opens a connection beyond loopback / the test DB.
+
+    The suite once silently seeded itself from the live OpenF1 API; this keeps
+    it hermetic. Code that swallows the refused connection (e.g. a client with
+    retries) still fails the run, via the violation list checked at the end.
+    """
+    allowed = _database_ips()
+    violations: list[str] = []
+    real_connect = socket.socket.connect
+
+    def guarded_connect(sock: socket.socket, address) -> None:  # noqa: ANN001
+        if sock.family in (socket.AF_INET, socket.AF_INET6) and isinstance(address, tuple):
+            host = str(address[0])
+            try:
+                local = ipaddress.ip_address(host).is_loopback
+            except ValueError:  # a hostname rather than an address
+                local = host == "localhost"
+            if not local and host not in allowed:
+                violations.append(f"{host}:{address[1]}")
+                raise ConnectionRefusedError(
+                    f"network access is blocked in tests ({host}:{address[1]}); "
+                    "mock the call or use the recorded OpenF1 snapshot"
+                )
+        return real_connect(sock, address)
+
+    socket.socket.connect = guarded_connect  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        socket.socket.connect = real_connect  # type: ignore[method-assign]
+    if violations:
+        pytest.fail(
+            "tests tried to reach the network: " + ", ".join(sorted(set(violations))),
+            pytrace=False,
+        )
 
 
 @pytest.fixture(scope="session", autouse=True)
