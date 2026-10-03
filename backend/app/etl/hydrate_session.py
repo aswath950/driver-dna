@@ -21,7 +21,6 @@ from typing import Any
 import pandas as pd
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
-from src.openf1 import OpenF1Client
 
 from app.core.config import settings
 from app.db.models import (
@@ -39,6 +38,7 @@ from app.db.models import Session as SessionRow
 from app.etl import seed_circuit_corners
 from app.etl.circuit_aliases import canonical_circuit_name
 from app.etl.upserts import upsert_many, upsert_one
+from src.openf1 import OpenF1Client
 
 logger = logging.getLogger(__name__)
 

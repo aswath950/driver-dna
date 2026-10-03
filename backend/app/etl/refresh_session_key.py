@@ -28,9 +28,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.models import Event, Season
+from app.db.models import Event, Season, SessionType
 from app.db.models import Session as SessionRow
-from app.db.models import SessionType
 from app.etl.hydrate_session import _to_session_type
 from src.openf1 import OpenF1Client
 

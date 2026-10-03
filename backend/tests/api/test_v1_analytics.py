@@ -491,7 +491,7 @@ def _mocked_compare(
     drv_a: int,
     drv_b: int,
     channel: str,
-) -> "responses.RequestsMock":
+) -> responses.RequestsMock:
     """Helper: fire a /compare request with full OpenF1 mocks."""
     laps_payload = _make_laps_payload(_CAR_A) + _make_laps_payload(_CAR_B)
     with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:

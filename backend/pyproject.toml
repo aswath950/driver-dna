@@ -65,6 +65,12 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 # UP042/UP046/UP047 PEP-695 syntax (optional modernisation)
 ignore = ["E501", "E741", "B007", "B008", "B905", "SIM105", "UP042", "UP046", "UP047"]
 
+[tool.ruff.lint.isort]
+# `src` is the shared legacy library at the repo root (put on sys.path by
+# app/__init__.py). Treat it as first-party so it sorts after `app`, never
+# above the shim that makes it importable.
+known-first-party = ["app", "src"]
+
 [tool.mypy]
 python_version = "3.13"
 strict = true

@@ -23,7 +23,6 @@ from typing import Literal
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from src.openf1 import OpenF1Client
 
 from app.core.errors import BadRequestError, NotFoundError, UpstreamError
 from app.db.models import Circuit, Driver, LapTime, SessionDriver, Team
@@ -31,6 +30,7 @@ from app.db.models import Session as SessionRow
 from app.db.repositories import circuits as circuits_repo
 from app.db.repositories import telemetry as telemetry_repo
 from app.services import telemetry_compute as tc
+from src.openf1 import OpenF1Client
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,7 @@ def _complementary_color(hex_color: str) -> str:
     lgt_comp = max(lgt, 0.60)
     sat_comp = max(sat, 0.70)
     r2, g2, b2 = colorsys.hls_to_rgb(hue_comp, lgt_comp, sat_comp)
-    return "#{:02x}{:02x}{:02x}".format(int(r2 * 255), int(g2 * 255), int(b2 * 255))
+    return f"#{int(r2 * 255):02x}{int(g2 * 255):02x}{int(b2 * 255):02x}"
 
 
 def _differentiate_colors(color_a: str, color_b: str) -> tuple[str, str]:

@@ -17,8 +17,8 @@ for p in (_BACKEND_DIR, _REPO_ROOT):
         sys.path.insert(0, str(p))
 
 from app.core.config import settings  # noqa: E402
-from app.db.base import Base  # noqa: E402
 from app.db import models  # noqa: E402, F401  -- register tables on Base.metadata
+from app.db.base import Base  # noqa: E402
 
 config = context.config
 

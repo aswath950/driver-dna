@@ -16,7 +16,6 @@ import sqlalchemy as sa
 
 from app.etl import seed_circuits
 
-
 _SAMPLE = {
     "Test Grand Prix": {
         "x": [0.0, 1.0, 2.0],

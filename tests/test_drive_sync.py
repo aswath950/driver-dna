@@ -5,12 +5,10 @@ All tests use mocked Drive API clients and mocked google libraries; no real
 network access or credentials are required.
 """
 
-import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
@@ -211,7 +209,7 @@ class TestUploadFile:
         with patch.object(drive_sync, "_get_drive_service", return_value=svc), \
              patch.object(drive_sync, "_get_or_create_folder", return_value="folder-id"), \
              patch.dict(sys.modules, {"googleapiclient.http": mock_http}):
-            result = drive_sync.upload_file(test_file)
+            drive_sync.upload_file(test_file)
 
         svc.files().update.assert_called_once()
         svc.files().create.assert_not_called()

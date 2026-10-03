@@ -7,7 +7,7 @@ with query-param matchers. Runs against the real Postgres DB via ``clean_db``.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import responses
 import sqlalchemy as sa
@@ -37,7 +37,7 @@ def _seed_session(engine: sa.Engine, *, session_key: int) -> int:
         db.flush()
         srow = SessionRow(
             event_id=event.id, type=SessionType.R,
-            date_start=datetime(_YEAR, 4, 1, 15, 0, tzinfo=timezone.utc),
+            date_start=datetime(_YEAR, 4, 1, 15, 0, tzinfo=UTC),
             openf1_session_key=session_key,
         )
         db.add(srow)

@@ -28,11 +28,11 @@ from datetime import UTC, datetime, timedelta
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from src.race_engine import RaceAnalyser
 
 from app.core.errors import UpstreamError
 from app.db.models import LapTime, SessionDriver
 from app.db.models import Session as SessionRow
+from src.race_engine import RaceAnalyser
 
 
 async def _load_car_number_map(
