@@ -5,6 +5,8 @@ import { Card } from "@/components/ui/Card";
 import { StatPill } from "@/components/ui/StatPill";
 import { MODEL_METRICS_REFRESH_EVENT } from "@/components/SidebarClient";
 import { apiClient, type EventOut, type SessionOut, type GpScheduleItem } from "@/lib/api-client";
+import { env } from "@/lib/env";
+import { problemDetail, readSSE } from "@/lib/sse";
 
 const YEARS = [2026, 2025, 2024, 2023];
 
@@ -25,7 +27,90 @@ interface EventOption {
   round: number;
 }
 
-function FetchTelemetryPanel({ base }: { base: string }) {
+const TOKEN_STORAGE_KEY = "dna_pipeline_admin_token";
+
+// sessionStorage can throw (storage disabled, sandboxed iframes) — never let
+// that take the page down.
+function loadToken(): string {
+  try {
+    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function saveToken(token: string) {
+  try {
+    if (token) window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Run one admin pipeline job (POST + X-Admin-Token) and stream its output.
+ *
+ * `EventSource` can't send headers, so the stream is read via fetch. The job is
+ * killed server-side when the stream closes, so it is aborted on unmount and
+ * the tab warns before unloading while a job is running.
+ */
+function usePipelineJob(base: string, token: string) {
+  const [logs, setLogs] = useState("");
+  const [running, setRunning] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    if (!running) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [running]);
+
+  /** Resolves true only when the job finished with exit code 0. */
+  async function start(path: string, params?: URLSearchParams): Promise<boolean> {
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setLogs("");
+    setRunning(true);
+    const append = (line: string) => setLogs((prev) => prev + line + "\n");
+    const result = { exitCode: null as number | null };
+    try {
+      const qs = params ? `?${params}` : "";
+      const res = await fetch(`${base}/api/v1/pipeline/${path}${qs}`, {
+        method: "POST",
+        headers: { "X-Admin-Token": token },
+        signal: ac.signal,
+      });
+      if (!res.ok) {
+        append(`[error] ${res.status}: ${await problemDetail(res)}`);
+        return false;
+      }
+      await readSSE(res, (frame) => {
+        append(frame.data);
+        const m = /^\[done\] exit_code=(-?\d+)/.exec(frame.data);
+        if (m) result.exitCode = Number(m[1]);
+      });
+      if (result.exitCode === null) append("[error] stream ended before the job reported [done]");
+      else if (result.exitCode !== 0) append(`[failed] job exited with code ${result.exitCode}`);
+      return result.exitCode === 0;
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "AbortError")) append(`[error] ${String(e)}`);
+      return false;
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return { logs, running, start };
+}
+
+function FetchTelemetryPanel({ base, token }: { base: string; token: string }) {
   const [year, setYear] = useState(YEARS[0]);
   const [events, setEvents] = useState<EventOut[]>([]);
   const [eventId, setEventId] = useState<number | null>(null);
@@ -34,8 +119,7 @@ function FetchTelemetryPanel({ base }: { base: string }) {
   const [eventsLoading, setEventsLoading] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  const [logs, setLogs] = useState("");
-  const [running, setRunning] = useState(false);
+  const job = usePipelineJob(base, token);
 
   const SELECT_CLASS =
     "border border-white/20 bg-[var(--bg-2)] px-3 py-2 text-sm text-white focus:outline-none disabled:opacity-40";
@@ -79,10 +163,8 @@ function FetchTelemetryPanel({ base }: { base: string }) {
       .finally(() => setSessionsLoading(false));
   }, [eventId]);
 
-  // Auto-check cache status when session is selected
-  useEffect(() => {
-    if (!sessionId) { setStatus(null); return; }
-    fetch(`${base}/api/v1/pipeline/telemetry-status?session_id=${sessionId}`)
+  function loadStatus(id: number) {
+    fetch(`${base}/api/v1/pipeline/telemetry-status?session_id=${id}`)
       .then((r) => r.json())
       .then((d) => setStatus(
         d.fetched_at
@@ -90,30 +172,21 @@ function FetchTelemetryPanel({ base }: { base: string }) {
           : "Not cached",
       ))
       .catch(() => setStatus(null));
+  }
+
+  // Auto-check cache status when session is selected
+  useEffect(() => {
+    if (!sessionId) { setStatus(null); return; }
+    loadStatus(sessionId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, base]);
 
-  function runFetch() {
+  async function runFetch() {
     if (!sessionId) return;
-    setLogs("");
-    setRunning(true);
     setStatus(null);
-    const es = new EventSource(`${base}/api/v1/pipeline/fetch-telemetry?session_id=${sessionId}`);
-    es.onmessage = (e) => {
-      setLogs((prev) => prev + e.data + "\n");
-      if (e.data.startsWith("[done]")) {
-        es.close();
-        setRunning(false);
-        fetch(`${base}/api/v1/pipeline/telemetry-status?session_id=${sessionId}`)
-          .then((r) => r.json())
-          .then((d) => setStatus(
-            d.fetched_at
-              ? `Cached at ${d.fetched_at.slice(0, 19).replace("T", " ")}`
-              : "Not cached",
-          ))
-          .catch(() => setStatus(null));
-      }
-    };
-    es.onerror = () => { es.close(); setRunning(false); };
+    const id = sessionId;
+    await job.start("fetch-telemetry", new URLSearchParams({ session_id: String(id) }));
+    loadStatus(id);
   }
 
   const gpDisabled = eventsLoading || events.length === 0;
@@ -184,10 +257,10 @@ function FetchTelemetryPanel({ base }: { base: string }) {
         {/* Fetch button */}
         <button
           onClick={runFetch}
-          disabled={running || !sessionId}
+          disabled={job.running || !sessionId || !token}
           className={BTN_CLASS}
         >
-          {running ? "Fetching…" : "▶ Fetch Telemetry"}
+          {job.running ? "Fetching…" : "▶ Fetch Telemetry"}
         </button>
 
         {/* Cache status badge */}
@@ -197,7 +270,7 @@ function FetchTelemetryPanel({ base }: { base: string }) {
           </span>
         )}
       </div>
-      <LogBox logs={logs} />
+      <LogBox logs={job.logs} />
     </>
   );
 }
@@ -233,21 +306,30 @@ export default function PipelinePage() {
   const [eventsLoading, setEventsLoading] = useState(false);
   const [gp, setGp] = useState("");
   const [session, setSession] = useState("R");
-  const [hydrateLogs, setHydrateLogs] = useState("");
-  const [hydrateRunning, setHydrateRunning] = useState(false);
 
-  // Train controls
-  const [trainLogs, setTrainLogs] = useState("");
-  const [trainRunning, setTrainRunning] = useState(false);
+  const base = env.NEXT_PUBLIC_API_BASE;
 
-  const base = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000";
+  // Admin token for the job routes (the backend's PIPELINE_ADMIN_TOKEN). Kept
+  // in sessionStorage, i.e. for this tab only, never in the bundle.
+  const [token, setToken] = useState("");
+  useEffect(() => setToken(loadToken()), []);
+  function updateToken(value: string) {
+    setToken(value);
+    saveToken(value);
+  }
 
-  useEffect(() => {
+  const hydrateJob = usePipelineJob(base, token);
+  const trainJob = usePipelineJob(base, token);
+
+  function refreshStats() {
     fetch(`${base}/api/v1/pipeline/stats`)
       .then((r) => r.json())
       .then(setStats)
       .catch(() => null);
-  }, [base]);
+  }
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(refreshStats, [base]);
 
   // Load GP schedule from OpenF1 whenever year changes
   useEffect(() => {
@@ -266,41 +348,18 @@ export default function PipelinePage() {
       .finally(() => setEventsLoading(false));
   }, [base, year]);
 
-  function startSSE(
-    url: string,
-    setLogs: (fn: (prev: string) => string) => void,
-    setRunning: (v: boolean) => void,
-  ) {
-    setLogs(() => "");
-    setRunning(true);
-    const es = new EventSource(url);
-    es.onmessage = (e) => {
-      setLogs((prev) => prev + e.data + "\n");
-      if (e.data.startsWith("[done]")) {
-        es.close();
-        setRunning(false);
-        fetch(`${base}/api/v1/pipeline/stats`)
-          .then((r) => r.json())
-          .then(setStats)
-          .catch(() => null);
-        window.dispatchEvent(new CustomEvent(MODEL_METRICS_REFRESH_EVENT));
-      }
-    };
-    es.onerror = () => {
-      es.close();
-      setRunning(false);
-    };
-  }
-
-  function runHydrate() {
+  async function runHydrate() {
     if (!gp) return;
     const params = new URLSearchParams({ year: String(year), gp });
     if (session) params.set("session", session);
-    startSSE(`${base}/api/v1/pipeline/hydrate?${params}`, setHydrateLogs, setHydrateRunning);
+    await hydrateJob.start("hydrate", params);
+    refreshStats();
   }
 
-  function runTrain() {
-    startSSE(`${base}/api/v1/pipeline/train`, setTrainLogs, setTrainRunning);
+  async function runTrain() {
+    await trainJob.start("train");
+    refreshStats();
+    window.dispatchEvent(new CustomEvent(MODEL_METRICS_REFRESH_EVENT));
   }
 
   const SELECT_CLASS =
@@ -311,6 +370,32 @@ export default function PipelinePage() {
   return (
     <div className="flex flex-col gap-6">
       <h2 className="text-xl font-bold tracking-tight">⚙️ Pipeline &amp; Training</h2>
+
+      <Card>
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-col gap-1 min-w-[260px]">
+            <label
+              htmlFor="pipeline-admin-token"
+              className="text-xs uppercase tracking-widest text-white/50"
+            >
+              Admin token
+            </label>
+            <input
+              id="pipeline-admin-token"
+              type="password"
+              autoComplete="off"
+              value={token}
+              onChange={(e) => updateToken(e.target.value)}
+              placeholder="PIPELINE_ADMIN_TOKEN"
+              className={SELECT_CLASS}
+            />
+          </div>
+          <p className="max-w-md text-xs text-white/40">
+            Hydrate, Fetch Telemetry and Train need the backend&apos;s PIPELINE_ADMIN_TOKEN.
+            It is kept for this tab only. Leaving the page stops a running job.
+          </p>
+        </div>
+      </Card>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <StatPill label="Dataset rows" value={stats ? stats.dataset_rows.toLocaleString() : "—"} />
@@ -377,14 +462,14 @@ export default function PipelinePage() {
 
             <button
               onClick={runHydrate}
-              disabled={hydrateRunning || !gp || eventsLoading}
+              disabled={hydrateJob.running || !gp || eventsLoading || !token}
               className={BTN_CLASS}
             >
-              {hydrateRunning ? "Running…" : "▶ Hydrate"}
+              {hydrateJob.running ? "Running…" : "▶ Hydrate"}
             </button>
           </div>
 
-          <LogBox logs={hydrateLogs} />
+          <LogBox logs={hydrateJob.logs} />
         </Card>
       </section>
 
@@ -396,7 +481,7 @@ export default function PipelinePage() {
             Pre-download all car telemetry for a session so compare charts load instantly
             from the database instead of calling OpenF1 on every request.
           </p>
-          <FetchTelemetryPanel base={base} />
+          <FetchTelemetryPanel base={base} token={token} />
         </Card>
       </section>
 
@@ -406,13 +491,13 @@ export default function PipelinePage() {
         <Card>
           <button
             onClick={runTrain}
-            disabled={trainRunning}
+            disabled={trainJob.running || !token}
             className={BTN_CLASS}
           >
-            {trainRunning ? "Training…" : "▶ Train"}
+            {trainJob.running ? "Training…" : "▶ Train"}
           </button>
 
-          <LogBox logs={trainLogs} />
+          <LogBox logs={trainJob.logs} />
         </Card>
       </section>
     </div>
