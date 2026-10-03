@@ -37,8 +37,8 @@
 
 - **8** alembic migrations · **14** application tables · **18** indexes (10
   query-path + 8 unique-constraint)
-- **36** production REST endpoints under `/api/v1`
-  — 10 reads · 9 analytics · 5 AI · 4 me · 7 pipeline · 1 featured
+- **37** production REST endpoints under `/api/v1`
+  — 10 reads · 9 analytics · 5 AI · 4 me · 8 pipeline · 1 featured
 - **GraphQL** schema with 12 query fields + 9 object types + 2 enums + per-request DataLoaders
 - **5 agentic-AI patterns** — Reflexion · RAG · Structured Output ·
   Single-shot XAI · SSE-streamed ReAct
@@ -665,7 +665,7 @@ Every endpoint inherits four contracts:
 - **Request tracing** — `X-Request-ID` is minted (or echoed) on every
   request and bound to a structlog contextvar.
 
-35 endpoints in production (4 sentinel `_ping*` routes excluded):
+36 endpoints in production (4 sentinel `_ping*` routes excluded):
 
 | Area | Method | Path | Returns |
 |---|---|---|---|
@@ -697,13 +697,14 @@ Every endpoint inherits four contracts:
 | | POST | `/me/saved-analyses` | Persist analysis (cap=100) |
 | | GET | `/me/saved-analyses` | `Page[SavedAnalysisOut]` |
 | | DELETE | `/me/saved-analyses/{id}` | 204 |
-| **Pipeline (7)** | GET | `/pipeline/stats` | Dataset row/driver/session counts |
+| **Pipeline (8)** | GET | `/pipeline/stats` | Dataset row/driver/session counts |
 | | GET | `/pipeline/model-metrics` | Latest CV + train accuracy from `models/metrics.json` |
 | | GET | `/pipeline/gp-schedule?year=` | Grand Prix list for a year (live from OpenF1) |
 | | POST | `/pipeline/hydrate?year&gp&session=` | **SSE, admin** — hydrate one or all sessions; `session` optional |
 | | POST | `/pipeline/fetch-telemetry?session_id=` | **SSE, admin** — pre-download all car telemetry |
 | | GET | `/pipeline/telemetry-status?session_id=` | Cache timestamp or null |
 | | POST | `/pipeline/train` | **SSE, admin** — run XGBoost model training |
+| | GET | `/pipeline/verify-token` | **admin** — 204 if the token matches; starts nothing |
 
 "Admin" routes need `X-Admin-Token: $PIPELINE_ADMIN_TOKEN` (401 without it,
 404 while the token is unset) and run one job at a time (409 when busy); the

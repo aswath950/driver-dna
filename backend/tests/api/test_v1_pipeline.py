@@ -99,6 +99,30 @@ def test_missing_or_wrong_token_is_401(
     assert spawned == []  # nothing started
 
 
+def test_verify_token_matches_without_starting_a_job(
+    client: TestClient, admin: dict[str, str], spawned: list, lock_path: Path
+) -> None:
+    r = client.get("/api/v1/pipeline/verify-token", headers=admin)
+    assert r.status_code == 204
+    assert r.content == b""
+    assert spawned == []
+    assert not lock_path.exists()  # never touched the job lock
+
+
+def test_verify_token_rejects_wrong_token(client: TestClient, admin: dict[str, str]) -> None:
+    r = client.get("/api/v1/pipeline/verify-token", headers={"X-Admin-Token": "wrong"})
+    assert r.status_code == 401
+    assert r.json()["type"].endswith("/unauthorized")
+
+
+def test_verify_token_when_unset_is_404(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "PIPELINE_ADMIN_TOKEN", "")
+    r = client.get("/api/v1/pipeline/verify-token", headers={"X-Admin-Token": "anything"})
+    assert r.status_code == 404
+
+
 def test_hydrate_streams_job_output(
     client: TestClient, admin: dict[str, str], spawned: list[list[str]]
 ) -> None:

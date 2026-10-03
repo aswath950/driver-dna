@@ -29,6 +29,12 @@ interface EventOption {
 
 const TOKEN_STORAGE_KEY = "dna_pipeline_admin_token";
 
+/** Result of the Verify button; `ok: null` while the check is in flight. */
+interface TokenCheck {
+  ok: boolean | null;
+  message: string;
+}
+
 // sessionStorage can throw (storage disabled, sandboxed iframes) — never let
 // that take the page down.
 function loadToken(): string {
@@ -316,6 +322,33 @@ export default function PipelinePage() {
   function updateToken(value: string) {
     setToken(value);
     saveToken(value);
+    setTokenCheck(null);
+  }
+
+  // "Verify" asks the backend whether the token matches, without starting a job.
+  const [tokenCheck, setTokenCheck] = useState<TokenCheck | null>(null);
+  const checkSeq = useRef(0);
+  async function verifyToken() {
+    const seq = ++checkSeq.current;
+    setTokenCheck({ ok: null, message: "Checking…" });
+    let result: TokenCheck;
+    try {
+      const res = await fetch(`${base}/api/v1/pipeline/verify-token`, {
+        headers: { "X-Admin-Token": token },
+      });
+      if (res.status === 204) result = { ok: true, message: "Token matches." };
+      else if (res.status === 401)
+        result = { ok: false, message: "Token doesn't match the backend's PIPELINE_ADMIN_TOKEN." };
+      else if (res.status === 404)
+        result = {
+          ok: false,
+          message: "The backend has no PIPELINE_ADMIN_TOKEN set, so pipeline jobs are off.",
+        };
+      else result = { ok: false, message: `${res.status}: ${await problemDetail(res)}` };
+    } catch {
+      result = { ok: false, message: `Couldn't reach the backend at ${base}.` };
+    }
+    if (seq === checkSeq.current) setTokenCheck(result); // ignore a check the user has since superseded
   }
 
   const hydrateJob = usePipelineJob(base, token);
@@ -390,6 +423,29 @@ export default function PipelinePage() {
               className={SELECT_CLASS}
             />
           </div>
+          <button
+            type="button"
+            onClick={verifyToken}
+            disabled={!token || tokenCheck?.ok === null}
+            className="border border-white/20 px-4 py-2 text-sm font-semibold text-white hover:border-white/50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          >
+            Verify
+          </button>
+          {tokenCheck && (
+            <p
+              role="status"
+              className={`text-sm ${
+                tokenCheck.ok === null
+                  ? "text-white/50"
+                  : tokenCheck.ok
+                    ? "text-green-400"
+                    : "text-red-400"
+              }`}
+            >
+              {tokenCheck.ok === true ? "✓ " : tokenCheck.ok === false ? "✗ " : ""}
+              {tokenCheck.message}
+            </p>
+          )}
           <p className="max-w-md text-xs text-white/40">
             Hydrate, Fetch Telemetry and Train need the backend&apos;s PIPELINE_ADMIN_TOKEN.
             It is kept for this tab only. Leaving the page stops a running job.

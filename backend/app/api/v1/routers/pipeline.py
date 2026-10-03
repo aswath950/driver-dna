@@ -25,7 +25,7 @@ from typing import IO, Any
 
 import anyio
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 
@@ -287,6 +287,18 @@ async def gp_schedule(year: int = Query(..., description="Season year, e.g. 2024
     for i, r in enumerate(races, start=1):
         r["round"] = i
     return races
+
+
+@router.get(
+    "/verify-token",
+    summary="Check an admin token without starting a job. 204 if it matches.",
+    status_code=204,
+    response_class=Response,
+    dependencies=[Depends(require_pipeline_admin)],
+    responses={k: v for k, v in _JOB_ERRORS.items() if k != 409},
+)
+async def verify_token() -> Response:
+    return Response(status_code=204)
 
 
 @router.post(

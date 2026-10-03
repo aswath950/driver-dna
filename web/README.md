@@ -25,7 +25,8 @@ routes that spawn ETL/training jobs, so the backend only enables them when
 `PIPELINE_ADMIN_TOKEN` is set (see `backend/.env.example`). Paste that token into
 the page's **Admin token** field; it is sent as the `X-Admin-Token` header and
 kept in `sessionStorage` for the current tab only — never in the bundle or an env
-var. Leaving the page while a job runs stops the job (the browser warns first).
+var. Leaving the page while a job runs stops the job (the browser warns first). **Verify**
+checks the token against the backend without starting a job.
 
 ## Feature toggles
 
