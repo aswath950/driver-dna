@@ -88,6 +88,66 @@ def redirect_settings_to_test_database() -> tuple[str, str]:
     return async_test, sync_test
 
 
+# Every domain table, children first. TRUNCATE ... CASCADE also empties
+# car_telemetry and saved_analyses, which reference sessions.
+DOMAIN_TABLES = [
+    "driver_stats",
+    "lap_times",
+    "race_results",
+    "session_drivers",
+    "sessions",
+    "events",
+    "drivers",
+    "teams",
+    "circuits",
+    "seasons",
+]
+
+
+def truncate_domain_tables(engine: sa.Engine) -> None:
+    """Empty every domain table and restart ids — refusing anything that is not
+    a ``_test`` database. The redirect above should make that impossible, but
+    this is the call that would destroy a developer's hydrated race data if it
+    ever regressed, so it checks again."""
+    db_name = engine.url.database or ""
+    if not db_name.endswith(_TEST_SUFFIX):
+        raise RuntimeError(
+            f"refusing to TRUNCATE {db_name!r} — it is not a test database. "
+            "The root conftest should have redirected settings.DATABASE_URL_SYNC."
+        )
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text("TRUNCATE " + ", ".join(DOMAIN_TABLES) + " RESTART IDENTITY CASCADE")
+        )
+
+
+def unreachable_message(
+    url_str: str, exc: BaseException, *, via_maintenance_db: bool = False
+) -> str:
+    """Explain why the suite cannot run, without leaking the password.
+
+    Used by every fixture that opens the first connection. They used to call
+    ``pytest.skip``, which skipped all 205 tests and still exited 0 — so a CI
+    job whose Postgres never came up reported green.
+    """
+    target = make_url(url_str).render_as_string(hide_password=True)
+    orig = getattr(exc, "orig", None) or exc
+    text = str(orig).strip()
+    first_line = text.splitlines()[0] if text else type(orig).__name__
+    via = (
+        f" (connecting through the {_MAINTENANCE_DB!r} maintenance database "
+        "to create it if needed)"
+        if via_maintenance_db
+        else ""
+    )
+    return (
+        f"Postgres is not reachable for the backend test suite: {target}{via}\n"
+        f"  {first_line}\n"
+        "Start it with `make db`, or point TEST_DATABASE_URL / "
+        "TEST_DATABASE_URL_SYNC at a reachable server."
+    )
+
+
 def ensure_database_exists(sync_url: str) -> None:
     """CREATE DATABASE if it is not there yet. No-op when it already exists."""
     url = make_url(sync_url)

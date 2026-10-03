@@ -21,7 +21,6 @@ from fastapi import APIRouter, Query
 from sqlalchemy import select
 
 from app.api.v1.schemas.analytics import (
-    Channel,
     ComparePayload,
     CornerPerformancePayload,
     DegradationRow,

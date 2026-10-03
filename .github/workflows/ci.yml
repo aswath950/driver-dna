@@ -23,7 +23,7 @@ jobs:
           cache: pip
 
       - name: Install ruff
-        run: pip install ruff>=0.9.0
+        run: pip install "ruff>=0.9.0"
 
       - name: Run ruff
         run: ruff check src/ tests/
@@ -46,7 +46,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          pip install mypy>=1.13.0 types-requests>=2.32.0
+          pip install "mypy>=1.13.0" "types-requests>=2.32.0"
 
       - name: Run mypy
         run: |

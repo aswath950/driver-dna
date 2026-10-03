@@ -46,9 +46,13 @@ class APIError(Exception):
     error_type: str = "internal"
     title: str = "Internal server error"
 
-    def __init__(self, detail: str | None = None) -> None:
+    def __init__(
+        self, detail: str | None = None, *, headers: dict[str, str] | None = None
+    ) -> None:
         super().__init__(detail or self.title)
         self.detail = detail
+        # Extra response headers, e.g. ``Retry-After`` on 429/503.
+        self.headers = headers or {}
 
 
 class NotFoundError(APIError):
@@ -58,6 +62,12 @@ class NotFoundError(APIError):
 
     def __init__(self, resource: str, identifier: Any) -> None:
         super().__init__(f"{resource} {identifier!r} not found")
+
+
+class UnauthorizedError(APIError):
+    status_code = 401
+    error_type = "unauthorized"
+    title = "Unauthorized"
 
 
 class ConflictError(APIError):
@@ -84,6 +94,15 @@ class UpstreamError(APIError):
     title = "Upstream service unavailable"
 
 
+class BudgetExhaustedError(APIError):
+    """The daily AI spend cap is reached — a service-wide condition, not the
+    caller's fault, hence 503 rather than 429."""
+
+    status_code = 503
+    error_type = "ai_budget_exhausted"
+    title = "AI budget exhausted"
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -107,11 +126,14 @@ def _build_envelope(
     )
 
 
-def _json_response(env: ErrorEnvelope) -> JSONResponse:
+def _json_response(
+    env: ErrorEnvelope, headers: dict[str, str] | None = None
+) -> JSONResponse:
     return JSONResponse(
         status_code=env.status,
         content=env.model_dump(exclude_none=True),
         media_type="application/problem+json",
+        headers=headers or None,
     )
 
 
@@ -135,7 +157,8 @@ async def api_error_handler(request: Request, exc: APIError) -> JSONResponse:
             title=exc.title,
             detail=exc.detail,
             request=request,
-        )
+        ),
+        exc.headers,
     )
 
 
@@ -159,7 +182,9 @@ async def http_exception_handler(
             title=title,
             detail=str(exc.detail) if exc.detail else None,
             request=request,
-        )
+        ),
+        # Keep framework headers such as `Allow` on a 405.
+        getattr(exc, "headers", None),
     )
 
 

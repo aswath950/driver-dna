@@ -21,7 +21,6 @@ from typing import Any
 import pandas as pd
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
-from src.openf1 import OpenF1Client
 
 from app.core.config import settings
 from app.db.models import (
@@ -39,6 +38,7 @@ from app.db.models import Session as SessionRow
 from app.etl import seed_circuit_corners
 from app.etl.circuit_aliases import canonical_circuit_name
 from app.etl.upserts import upsert_many, upsert_one
+from src.openf1 import OpenF1Client
 
 logger = logging.getLogger(__name__)
 
@@ -54,14 +54,40 @@ def _load_circuits_json() -> dict[str, dict]:
         return {}
 
 
-# F1 points table (top 10). Index 0 = 1st place.
-POINTS_TABLE: list[float] = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1]
+# Championship points, index 0 = 1st place: top 10 in a Grand Prix, top 8 in a
+# Sprint. No other session type scores.
+GP_POINTS: list[float] = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1]
+SPRINT_POINTS: list[float] = [8, 7, 6, 5, 4, 3, 2, 1]
+_POINTS_BY_TYPE: dict[SessionType, list[float]] = {
+    SessionType.R: GP_POINTS,
+    SessionType.S: SPRINT_POINTS,
+}
+
+# Session types with an official classification on /session_result. Practice
+# has no DNF/DNS notion and its order is just best laps, already in lap_times.
+_CLASSIFIED_TYPES = frozenset({SessionType.R, SessionType.S, SessionType.Q, SessionType.SQ})
 
 
-def _points_for(position: int | None) -> float:
-    if position is None or position < 1 or position > len(POINTS_TABLE):
+def _points_for(position: int | None, type_: SessionType) -> float:
+    table = _POINTS_BY_TYPE.get(type_)
+    if table is None or position is None or position < 1 or position > len(table):
         return 0.0
-    return POINTS_TABLE[position - 1]
+    return table[position - 1]
+
+
+def _flag(value: Any) -> bool:
+    """NaN-safe truthiness for OpenF1's boolean columns — ``bool(nan)`` is True."""
+    return bool(pd.notna(value) and value)
+
+
+def _classification_status(rec: dict[str, Any]) -> str:
+    if _flag(rec.get("dsq")):
+        return "DSQ"
+    if _flag(rec.get("dns")):
+        return "DNS"
+    if _flag(rec.get("dnf")):
+        return "DNF"
+    return "Finished"
 
 
 def _to_session_type(raw: str | None) -> SessionType | None:
@@ -410,30 +436,32 @@ class SessionHydrator:
         session_id: int,
         position_df: pd.DataFrame,
         laps_df: pd.DataFrame,
+        result_df: pd.DataFrame,
         num_to_driver_id: dict[int, int],
         type_: SessionType,
     ) -> int:
-        """Derive final classification from the LAST position row per driver."""
-        if position_df.empty:
-            return 0
+        """Write one ``race_results`` row per driver in the session.
 
-        # Last position per driver (chronologically).
-        pos_sorted = position_df.sort_values("date") if "date" in position_df.columns else position_df
-        last_per_driver = (
-            pos_sorted.dropna(subset=["driver_number", "position"])
-            .groupby("driver_number")
-            .last()
-            .reset_index()
-        )
+        Final position and status come from ``/session_result`` — the official
+        classification, with penalties applied and DNF/DNS/DSQ flagged — for
+        every driver it lists. A driver it doesn't list (or a session it has no
+        data for) falls back to their last live ``/position`` sample, with
+        status left unknown (NULL) rather than guessed as "Finished".
+        """
+        last_pos: dict[int, int] = {}
+        first_pos: dict[int, int] = {}  # grid = first position seen this session
+        if not position_df.empty:
+            live = position_df.dropna(subset=["driver_number", "position"])
+            if "date" in live.columns:
+                live = live.sort_values("date")
+            for drv, sub in live.groupby("driver_number"):
+                last_pos[int(drv)] = int(sub["position"].iloc[-1])
+                first_pos[int(drv)] = int(sub["position"].iloc[0])
 
-        # Grid = first position seen for that driver in this session.
-        first_per_driver = (
-            pos_sorted.dropna(subset=["driver_number", "position"])
-            .groupby("driver_number")
-            .first()
-            .reset_index()
-            .set_index("driver_number")
-        )
+        official: dict[int, dict[str, Any]] = {}
+        if not result_df.empty:
+            for rec in result_df.dropna(subset=["driver_number"]).to_dict("records"):
+                official[int(rec["driver_number"])] = rec
 
         # Fastest lap per driver
         fastest: dict[int, int | None] = {}
@@ -447,32 +475,42 @@ class SessionHydrator:
                     fastest[drv_int] = int(round(float(best) * 1000))
 
         rows: list[dict[str, Any]] = []
-        for _, r in last_per_driver.iterrows():
-            drv_num = int(r["driver_number"])
+        # Union: a DNS driver is classified but has no position samples.
+        for drv_num in sorted(set(last_pos) | set(official)):
             driver_id = num_to_driver_id.get(drv_num)
             if driver_id is None:
                 continue
-            position = int(r["position"]) if not pd.isna(r["position"]) else None
-            grid_val = first_per_driver.loc[drv_num, "position"] if drv_num in first_per_driver.index else None
-            grid = int(grid_val) if grid_val is not None and not pd.isna(grid_val) else None
-            # Only races award points.
-            points = _points_for(position) if type_ in (SessionType.R, SessionType.S) else 0.0
-            # Sprint = half points for top 8 in modern era; keep simple in v1.
+            rec = official.get(drv_num)
+            position: int | None
+            status: str | None
+            if rec is not None:
+                raw = rec.get("position")
+                position = int(raw) if raw is not None and pd.notna(raw) else None
+                status = _classification_status(rec)
+            else:
+                position = last_pos.get(drv_num)
+                status = None
             rows.append({
                 "session_id": session_id,
                 "driver_id": driver_id,
                 "position": position,
-                "grid": grid,
-                "points": points,
-                "status": "Finished",
+                "grid": first_pos.get(drv_num),
+                "points": 0.0 if status == "DSQ" else _points_for(position, type_),
+                "status": status,
                 "fastest_lap_ms": fastest.get(drv_num),
             })
+
+        update_cols = ["position", "grid", "points", "fastest_lap_ms"]
+        if official:
+            # Only overwrite status when we have the classification — a re-run
+            # while /session_result is lagging must not erase a known DNF.
+            update_cols.append("status")
         return upsert_many(
             self.db,
             RaceResult.__table__,
             rows=rows,
             conflict_cols=["session_id", "driver_id"],
-            update_cols=["position", "grid", "points", "status", "fastest_lap_ms"],
+            update_cols=update_cols,
         )
 
     # ------------------------------------------------------------------
@@ -576,8 +614,13 @@ class SessionHydrator:
             result.counts["lap_times"] += n_laps
 
             position_df = self.client.get_position(sk)
+            result_df = (
+                self.client.get_session_result(sk)
+                if ttype in _CLASSIFIED_TYPES
+                else pd.DataFrame()
+            )
             n_results = self._sync_results(
-                sid, position_df, laps_df, num_to_driver, ttype
+                sid, position_df, laps_df, result_df, num_to_driver, ttype
             )
             result.counts["race_results"] += n_results
 

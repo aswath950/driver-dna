@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any
 
 import pandas as pd
@@ -30,9 +29,8 @@ from sqlalchemy import create_engine, delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.models import CarTelemetry
+from app.db.models import CarTelemetry, SessionDriver
 from app.db.models import Session as SessionRow
-from app.db.models import SessionDriver, Driver
 from app.etl.upserts import upsert_many
 from app.services.telemetry_compute import samples_to_jsonb
 from src.openf1 import OpenF1Client

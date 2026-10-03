@@ -14,7 +14,6 @@ import logging
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from src.openf1 import OpenF1Client
 
 from app.core.errors import BadRequestError, NotFoundError, UpstreamError
 from app.db.models import Driver, SessionDriver, Team
@@ -24,6 +23,7 @@ from app.services.compare_service import (
     _fetch_fastest_lap_data,
     _resolve_session_key,
 )
+from src.openf1 import OpenF1Client
 
 logger = logging.getLogger(__name__)
 

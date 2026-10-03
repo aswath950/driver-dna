@@ -185,6 +185,9 @@ def _sync_stream_final(messages: list[dict]):
         max_tokens=600,
         temperature=0.3,
         stream=True,
+        # The last chunk then carries token usage, so the final (largest) call
+        # is audited at its real cost — the daily spend cap depends on it.
+        stream_options={"include_usage": True},
     )
 
 
@@ -266,17 +269,29 @@ async def race_chat_stream(
         "role": "user",
         "content": "Based on the tool results above, write the final answer now (no more tools).",
     })
+    t0 = time.perf_counter()
     stream = await asyncio.to_thread(_sync_stream_final, messages)
     final_chunks: list[str] = []
+    final_usage = None
     for chunk in stream:
+        if getattr(chunk, "usage", None) is not None:
+            final_usage = chunk.usage
         delta = (chunk.choices[0].delta.content or "") if chunk.choices else ""
         if delta:
             final_chunks.append(delta)
             yield sse_event("token", {"delta": delta})
+    if final_usage is not None:
+        final_in = getattr(final_usage, "prompt_tokens", 0) or 0
+        final_out = getattr(final_usage, "completion_tokens", 0) or 0
+    else:  # no usage chunk reported: estimate output, input unknown
+        final_in, final_out = 0, sum(len(c) for c in final_chunks) // 4
+    total_usage["input_tokens"] += final_in
+    total_usage["output_tokens"] += final_out
     await record_llm_call(
         db, feature="race_chat.final", model=openai_client.MODEL,
-        input_tokens=0, output_tokens=sum(len(c) for c in final_chunks) // 4,
-        latency_ms=0, status="success", request_id=request_id, user_session_id=user_session_id,
+        input_tokens=final_in, output_tokens=final_out,
+        latency_ms=int((time.perf_counter() - t0) * 1000),
+        status="success", request_id=request_id, user_session_id=user_session_id,
     )
     yield sse_event("done", {
         "input_tokens": total_usage["input_tokens"],

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from fastapi.testclient import TestClient
 
 
@@ -50,13 +52,17 @@ def test_drivers_cursor_paginates(client: TestClient) -> None:
     assert len(seen) == len(set(seen))
 
 
-def test_driver_stats_happy(client: TestClient) -> None:
-    r = client.get("/api/v1/drivers/1/stats?season=2026")
+def test_driver_stats_happy(client: TestClient, race_winner_driver_id: int) -> None:
+    r = client.get(f"/api/v1/drivers/{race_winner_driver_id}/stats?season=2026")
     assert r.status_code == 200
     body = r.json()
-    assert body["driver_id"] == 1
+    assert body["driver_id"] == race_winner_driver_id
     assert isinstance(body["points"], str)  # Decimal serialised as string
-    assert body["wins"] >= 0
+    # Real data, counted by F1 rules: the Grand Prix winner has the win and
+    # at least its 25 points.
+    assert body["wins"] >= 1
+    assert body["podiums"] >= 1
+    assert Decimal(body["points"]) >= 25
 
 
 def test_driver_stats_missing_season_param(client: TestClient) -> None:

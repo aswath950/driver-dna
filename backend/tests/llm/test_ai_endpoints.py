@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from app.core.config import settings
 from tests.llm.conftest import (
     enqueue_json,
+    enqueue_stream,
     enqueue_text,
     enqueue_tool_call,
 )
@@ -37,7 +38,8 @@ def _audit_count(feature_prefix: str) -> int:
 
 
 def test_style_analyst_high_confidence_skips_revision(
-    client: TestClient, openai_queue: list
+    client: TestClient, openai_queue: list,
+    race_winner_driver_id: int,
 ) -> None:
     enqueue_text(openai_queue, "Verstappen is fast and consistent.")
     enqueue_json(openai_queue, {"confidence": 9, "issues": []})
@@ -45,7 +47,7 @@ def test_style_analyst_high_confidence_skips_revision(
     before = _audit_count("style_analyst")
     r = client.post(
         "/api/v1/ai/style-analyst",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -57,7 +59,8 @@ def test_style_analyst_high_confidence_skips_revision(
 
 
 def test_style_analyst_low_confidence_triggers_revise(
-    client: TestClient, openai_queue: list
+    client: TestClient, openai_queue: list,
+    race_winner_driver_id: int,
 ) -> None:
     enqueue_text(openai_queue, "Draft narrative.")
     enqueue_json(openai_queue, {"confidence": 4, "issues": ["sample issue"]})
@@ -66,7 +69,7 @@ def test_style_analyst_low_confidence_triggers_revise(
     before = _audit_count("style_analyst")
     r = client.post(
         "/api/v1/ai/style-analyst",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -89,11 +92,13 @@ def test_style_analyst_unknown_driver(client: TestClient, openai_queue: list) ->
 # ---------------------------------------------------------------------------
 
 
-def test_dna_match_returns_top_two(client: TestClient, openai_queue: list) -> None:
+def test_dna_match_returns_top_two(
+    client: TestClient, openai_queue: list, race_winner_driver_id: int
+) -> None:
     enqueue_text(openai_queue, "VER's style matches profile A and B.")
     r = client.post(
         "/api/v1/ai/dna-match",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -110,7 +115,9 @@ def test_dna_match_returns_top_two(client: TestClient, openai_queue: list) -> No
 # ---------------------------------------------------------------------------
 
 
-def test_report_card_happy(client: TestClient, openai_queue: list) -> None:
+def test_report_card_happy(
+    client: TestClient, openai_queue: list, race_winner_driver_id: int
+) -> None:
     enqueue_json(openai_queue, {
         "grade": "A",
         "headline": "A dominant 2024 season.",
@@ -120,7 +127,7 @@ def test_report_card_happy(client: TestClient, openai_queue: list) -> None:
     })
     r = client.post(
         "/api/v1/ai/report-card",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -130,7 +137,8 @@ def test_report_card_happy(client: TestClient, openai_queue: list) -> None:
 
 
 def test_report_card_schema_violation_returns_4xx(
-    client: TestClient, openai_queue: list
+    client: TestClient, openai_queue: list,
+    race_winner_driver_id: int,
 ) -> None:
     enqueue_json(openai_queue, {
         "grade": "Z",  # invalid
@@ -141,7 +149,7 @@ def test_report_card_schema_violation_returns_4xx(
     })
     r = client.post(
         "/api/v1/ai/report-card",
-        json={"driver_id": 1, "season": 2026},
+        json={"driver_id": race_winner_driver_id, "season": 2026},
     )
     # Schema-violation is surfaced as a structured error (we raise NotFoundError
     # with a descriptive type for now; refinement to ValidationError is fine
@@ -270,3 +278,35 @@ def test_race_chat_unknown_session_returns_error_event(
     events = _parse_sse(r.text)
     assert events and events[0]["event"] == "error"
     assert "not_found" in events[0]["data"]["type"]
+
+
+def test_race_chat_forced_synthesis_audits_real_usage(
+    client: TestClient, openai_queue: list
+) -> None:
+    """After MAX_ROUNDS of tool calls the final answer is streamed. Its token
+    usage (reported on the last chunk via stream_options.include_usage) must
+    be audited and counted in the totals — it used to be logged as 0 input
+    tokens, which hid the largest call from the daily spend cap."""
+    for i in range(3):  # MAX_ROUNDS; an unknown tool needs no race data
+        enqueue_tool_call(openai_queue, "noop_tool", {}, call_id=f"call_{i}")
+    enqueue_stream(openai_queue, ["Final ", "answer."], usage=(321, 12))
+
+    r = client.post(
+        "/api/v1/ai/race-chat/stream",
+        json={"session_id": 1, "message": "Summarise the race."},
+    )
+    assert r.status_code == 200
+    events = _parse_sse(r.text)
+    assert "".join(e["data"]["delta"] for e in events if e["event"] == "token") == "Final answer."
+    done = events[-1]
+    assert done["event"] == "done"
+    assert done["data"]["input_tokens"] == 3 * 42 + 321  # fake tool rounds + final
+
+    eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
+    with eng.connect() as conn:
+        row = conn.execute(sa.text(
+            "SELECT input_tokens, output_tokens, cost_usd FROM llm_audit "
+            "WHERE feature = 'race_chat.final' ORDER BY id DESC LIMIT 1"
+        )).one()
+    assert (row[0], row[1]) == (321, 12)
+    assert row[2] > 0

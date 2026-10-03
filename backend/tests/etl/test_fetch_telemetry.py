@@ -11,10 +11,9 @@ Runs against the real Postgres DB via the shared ``clean_db`` fixture.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import patch
 
-import pytest
 import responses
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -55,7 +54,7 @@ def _seed_session(engine: sa.Engine, *, session_key: int) -> int:
         srow = SessionRow(
             event_id=event.id,
             type=SessionType.R,
-            date_start=datetime(2099, 4, 1, 15, 0, tzinfo=timezone.utc),
+            date_start=datetime(2099, 4, 1, 15, 0, tzinfo=UTC),
             openf1_session_key=session_key,
         )
         db.add(srow)
@@ -133,7 +132,7 @@ def _seed_session_with_driver(engine: sa.Engine, *, session_key: int) -> tuple[i
         db.flush()
         srow = SessionRow(
             event_id=event.id, type=SessionType.R,
-            date_start=datetime(2099, 4, 1, 15, 0, tzinfo=timezone.utc),
+            date_start=datetime(2099, 4, 1, 15, 0, tzinfo=UTC),
             openf1_session_key=session_key,
         )
         db.add(srow)

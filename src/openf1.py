@@ -39,6 +39,9 @@ _STINT_COLS = [
 _POSITION_COLS = [
     "driver_number", "position", "date", "session_key", "x", "y",
 ]
+_SESSION_RESULT_COLS = [
+    "driver_number", "position", "dnf", "dns", "dsq", "number_of_laps", "session_key",
+]
 _LOCATION_COLS = ["driver_number", "date", "x", "y", "z", "session_key"]
 _CAR_DATA_COLS = [
     "driver_number", "date", "speed", "throttle", "brake",
@@ -422,6 +425,25 @@ class OpenF1Client:
         if "date" in df.columns:
             df["date"] = pd.to_datetime(df["date"], errors="coerce")
         return validate_dataframe(df, _POSITION_COLS, "get_position")
+
+    def get_session_result(self, session_key: int) -> pd.DataFrame:
+        """
+        Return the official end-of-session classification from /v1/session_result.
+
+        Unlike the live ``/position`` stream this reflects post-session
+        penalties, and flags retirements: ``dnf`` / ``dns`` (qualifying and
+        races only) and ``dsq``. ``position`` is null for drivers who were not
+        classified. There is no points field — points are derived by callers.
+
+        Returns
+        -------
+        DataFrame with at least: ``driver_number``, ``position``, ``dnf``,
+        ``dns``, ``dsq``, ``number_of_laps``, ``session_key``. Empty when
+        OpenF1 has no classification for the session.
+        """
+        df = self._get("session_result", {"session_key": session_key})
+        df = self._clean(df, _SESSION_RESULT_COLS)
+        return validate_dataframe(df, _SESSION_RESULT_COLS, "get_session_result")
 
     def get_location(
         self,
