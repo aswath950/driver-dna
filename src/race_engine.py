@@ -323,6 +323,10 @@ class RaceAnalyser:
         Degradation factor: ``+0.07 s/lap`` for every lap beyond 20 on the
         same compound.
 
+        Elapsed time is each driver's :func:`lap_end_times` value at their
+        current lap, so a driver with a null or missing lap is not credited
+        with a whole lap time they never lost.
+
         Returns
         -------
         Sorted list of dicts, each with keys: ``driver``,
@@ -339,12 +343,13 @@ class RaceAnalyser:
         session_max_lap = int(all_laps["lap_number"].max()) if not all_laps.empty else 0
         dnf_cutoff = max(1, session_max_lap - 2)  # last 3 laps of session
 
+        ends = lap_end_times(self._laps)
+
         active_projections = []
         dnf_projections = []
 
         for drv, grp in all_laps.groupby("driver_number"):
             grp = grp.sort_values("lap_number")
-            elapsed = float(grp["lap_duration"].sum())
             current_lap = int(grp["lap_number"].max())
             current_pos = self._get_position_at_lap(drv, current_lap)
 
@@ -359,6 +364,18 @@ class RaceAnalyser:
                     "status": "DNF",
                 })
                 continue
+
+            # Time on the shared clock when the driver completed current_lap.
+            elapsed = (
+                ends.at[current_lap, drv]
+                if drv in ends.columns and current_lap in ends.index
+                else np.nan
+            )
+            if pd.isna(elapsed):
+                # No shared-clock time for this driver (e.g. all their
+                # timestamps are null): fall back to their own timed laps.
+                elapsed = float(grp["lap_duration"].sum())
+            elapsed = float(elapsed)
 
             # Recent pace from clean laps only
             drv_clean = clean[clean["driver_number"] == drv].sort_values("lap_number")

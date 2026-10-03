@@ -183,6 +183,26 @@ class TestProjectFinishingOrder:
         ra = RaceAnalyser(empty_laps, empty_stints, empty_position)
         assert ra.project_finishing_order(laps_remaining=5) == []
 
+    def test_null_lap_duration_does_not_skew_projection(self, empty_stints, empty_position):
+        # Driver 1 is faster every lap, but OpenF1 left their lap 1 untimed.
+        # Summing only timed laps gave driver 1 a ~95 s head start, so the
+        # projected gap came out around 102 s instead of the real 7 s.
+        laps = pd.DataFrame({
+            "driver_number": [1, 1, 1, 2, 2, 2],
+            "lap_number": [1, 2, 3, 1, 2, 3],
+            "lap_duration": [None, 90.0, 90.0, 95.0, 91.0, 91.0],
+        })
+        ra = RaceAnalyser(laps, empty_stints, empty_position)
+        result = ra.project_finishing_order(laps_remaining=5, window=2)
+        by_driver = {r["driver"]: r for r in result}
+
+        # Driver 1's lap 1 takes the field's time on that lap (95 s), so they
+        # have raced 275 s to driver 2's 277 s, then 5 more laps at 90 s / 91 s.
+        assert by_driver[1]["projected_total_time"] == pytest.approx(275.0 + 5 * 90.0)
+        assert by_driver[2]["projected_total_time"] == pytest.approx(277.0 + 5 * 91.0)
+        assert by_driver[1]["projected_position"] == 1
+        assert by_driver[2]["projected_position"] == 2
+
 
 # ===========================================================================
 # RaceAnalyser.pace_summary
