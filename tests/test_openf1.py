@@ -266,6 +266,65 @@ class TestGetSessions:
         assert "session_key" in result.columns
         assert result.iloc[0]["session_key"] == 9001
 
+    @responses_lib.activate
+    def test_rescheduled_race_skips_the_cancelled_meeting(self):
+        # 2026 Bahrain: the April original is flagged cancelled (sessions, no
+        # laps) and listed first; the October rerun is the one with data.
+        responses_lib.add(
+            responses_lib.GET,
+            f"{BASE_URL}/meetings",
+            json=[
+                {"meeting_key": 1282, "meeting_name": "Bahrain Grand Prix",
+                 "date_start": "2026-04-10T11:30:00+00:00", "is_cancelled": True},
+                {"meeting_key": 1308, "meeting_name": "Bahrain Grand Prix",
+                 "date_start": "2026-10-02T04:30:00+00:00", "is_cancelled": False},
+            ],
+            status=200,
+        )
+        responses_lib.add(
+            responses_lib.GET,
+            f"{BASE_URL}/sessions",
+            json=[{"session_key": 11730, "session_name": "Qualifying"}],
+            status=200,
+            match=[responses_lib.matchers.query_param_matcher({"meeting_key": "1308"})],
+        )
+        client = OpenF1Client(mode="historical")
+        result = client.get_sessions(year=2026, grand_prix="Bahrain Grand Prix")
+        assert list(result["session_key"]) == [11730]
+
+    @responses_lib.activate
+    def test_fully_cancelled_race_returns_empty(self):
+        responses_lib.add(
+            responses_lib.GET,
+            f"{BASE_URL}/meetings",
+            json=[{"meeting_key": 1, "meeting_name": "X Grand Prix", "is_cancelled": True}],
+            status=200,
+        )
+        client = OpenF1Client(mode="historical")
+        assert client.get_sessions(year=2026, grand_prix="X Grand Prix").empty
+        assert len(responses_lib.calls) == 1  # never asked for its sessions
+
+    @responses_lib.activate
+    def test_same_name_twice_takes_the_latest_meeting(self):
+        responses_lib.add(
+            responses_lib.GET,
+            f"{BASE_URL}/meetings",
+            json=[
+                {"meeting_key": 2, "meeting_name": "X Grand Prix", "date_start": "2026-09-01"},
+                {"meeting_key": 1, "meeting_name": "X Grand Prix", "date_start": "2026-03-01"},
+            ],
+            status=200,
+        )
+        responses_lib.add(
+            responses_lib.GET,
+            f"{BASE_URL}/sessions",
+            json=[{"session_key": 20, "session_name": "Race"}],
+            status=200,
+            match=[responses_lib.matchers.query_param_matcher({"meeting_key": "2"})],
+        )
+        client = OpenF1Client(mode="historical")
+        assert list(client.get_sessions(year=2026, grand_prix="X Grand Prix")["session_key"]) == [20]
+
 
 # ===========================================================================
 # session_status (tri-state) + session_exists (boolean wrapper)
