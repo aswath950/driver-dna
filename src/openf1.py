@@ -246,7 +246,19 @@ class OpenF1Client:
             logger.warning("OpenF1: no meeting found for '%s' %s", grand_prix, year)
             return pd.DataFrame()
 
-        meeting_key = int(meetings.iloc[0]["meeting_key"])
+        # A rescheduled race appears twice under the same name: the original,
+        # flagged is_cancelled with sessions but no timing data, and the one
+        # that ran. Skip cancelled meetings (as the GP schedule does) and take
+        # the latest of what's left.
+        if "is_cancelled" in meetings.columns:
+            meetings = meetings[~meetings["is_cancelled"].fillna(False).astype(bool)]
+            if meetings.empty:
+                logger.warning("OpenF1: '%s' %s was cancelled", grand_prix, year)
+                return pd.DataFrame()
+        if "date_start" in meetings.columns:
+            meetings = meetings.sort_values("date_start")
+
+        meeting_key = int(meetings.iloc[-1]["meeting_key"])
         df = self._get("sessions", {"meeting_key": meeting_key})
         if df.empty:
             return df
