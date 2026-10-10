@@ -6,8 +6,10 @@ backend produces numerically identical traces and visually-equivalent
 Plotly figures.
 
 Data sources differ from Streamlit:
-- High-frequency telemetry (speed/throttle/brake samples) still comes from
-  OpenF1's ``/car_data`` endpoint — the DB only stores lap aggregates.
+- High-frequency telemetry (speed/throttle/brake samples) is cache-first:
+  each driver's fastest lap is served from the ``car_telemetry`` table when
+  present, and otherwise fetched from OpenF1's ``/car_data`` endpoint and
+  written through (and committed) so the next request is a cache hit.
 - Circuit ``sector_fractions`` and outline ``x``/``y`` come from the
   ``circuits`` table (seeded via ``python -m app.etl seed-circuits``),
   not a JSON file on disk.
@@ -178,14 +180,25 @@ async def _load_circuit(db: AsyncSession, session_id: int) -> Circuit:
 # ---------------------------------------------------------------------------
 
 
-def _fastest_lap_row(laps_df: pd.DataFrame, driver_number: int) -> pd.Series | None:
-    """Return the fastest non-pit-out lap row for a driver, or None."""
+def _fastest_lap_row(
+    laps_df: pd.DataFrame, driver_number: int, lap_number: int | None = None
+) -> pd.Series | None:
+    """Return the fastest non-pit-out lap row for a driver, or None.
+
+    When ``lap_number`` is given and that lap is present (and timed) in
+    ``laps_df`` it is returned instead, so a cache write can be stored under —
+    and fetched for — the lap number the cache lookup will query.
+    """
     drv = laps_df[laps_df["driver_number"] == driver_number].copy()
     if "is_pit_out_lap" in drv.columns:
         drv = drv[drv["is_pit_out_lap"] != True]  # noqa: E712
     drv = drv.dropna(subset=["lap_duration"])
     if drv.empty:
         return None
+    if lap_number is not None:
+        match = drv[drv["lap_number"] == lap_number]
+        if not match.empty:
+            return match.iloc[0]
     return drv.sort_values("lap_duration").iloc[0]
 
 
@@ -195,13 +208,14 @@ def _fetch_fastest_lap_from_openf1(
     session_key: int,
     driver_number: int,
     laps_df: pd.DataFrame,
+    lap_number: int | None = None,
 ) -> tuple[dict | None, pd.DataFrame | None, pd.Series | None]:
     """Fetch one driver's fastest-lap car_data from OpenF1 and run process_car_data.
 
     Returns ``(processed_dict, raw_car_df, fastest_lap_row)`` so the caller
     can write-through cache the raw samples without a second API call.
     """
-    fastest = _fastest_lap_row(laps_df, driver_number)
+    fastest = _fastest_lap_row(laps_df, driver_number, lap_number)
     if fastest is None:
         return None, None, None
 
@@ -275,7 +289,7 @@ async def _fetch_fastest_lap_data(
         if cached is not None:
             s = cached.samples
             car_df = pd.DataFrame({
-                "date": pd.to_datetime(s["dates"], utc=True),
+                "date": pd.to_datetime(s["dates"], utc=True, format="ISO8601"),
                 "speed": s["speed"],
                 "throttle": s["throttle"],
                 "brake": s["brake"],
@@ -293,15 +307,18 @@ async def _fetch_fastest_lap_data(
     if laps_df is None or laps_df.empty:
         return None  # caller must supply a valid laps_df for cache misses
 
-    fastest = _fastest_lap_row(laps_df, driver_number)
+    # Prefer the lap the cache lookup keys on (the DB fastest lap) so the row we
+    # write is found again; only fall back to OpenF1's own fastest lap when
+    # ``lap_times`` has none (or the lap is absent from the OpenF1 payload).
+    fastest = _fastest_lap_row(laps_df, driver_number, lap_n)
     if fastest is None:
         return None
-    openf1_lap_n = int(fastest["lap_number"]) if pd.notna(fastest.get("lap_number")) else None
-    effective_lap_n = openf1_lap_n
+    effective_lap_n = int(fastest["lap_number"]) if pd.notna(fastest.get("lap_number")) else None
 
     result, raw_car, _ = _fetch_fastest_lap_from_openf1(
         client=client, session_key=session_key,
         driver_number=driver_number, laps_df=laps_df,
+        lap_number=lap_n,
     )
 
     # 4. Write-through: persist raw samples so the next request is a cache hit.
@@ -327,12 +344,20 @@ async def _fetch_fastest_lap_data(
                     lap_duration=float(fastest["lap_duration"]),
                     samples=tc.samples_to_jsonb(raw_car),
                 )
+            # ``get_db`` never commits and the SAVEPOINT above only releases into
+            # the request's outer transaction, which is rolled back when the
+            # session closes — so commit here or the cache row never persists.
+            await db.commit()
         except Exception:
             logger.warning(
                 "telemetry cache write failed for session=%s driver=%s lap=%s "
                 "(non-fatal, serving live)",
                 session_id, driver_id, effective_lap_n, exc_info=True,
             )
+            try:
+                await db.rollback()
+            except Exception:
+                logger.warning("telemetry cache rollback failed", exc_info=True)
 
     return result
 

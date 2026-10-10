@@ -680,3 +680,168 @@ def test_compare_track_map_unknown_session(client: TestClient) -> None:
         "/api/v1/sessions/999999/compare/track-map?driver_a=1&driver_b=2"
     )
     assert r.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Telemetry write-through cache must be durable (DNA-1)
+# ---------------------------------------------------------------------------
+
+
+def _cached_telemetry_laps(session_id: int) -> list[tuple[int, int]]:
+    """(driver_id, lap_number) rows in car_telemetry, read on a brand-new
+    connection so only *committed* rows are visible."""
+    eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
+    try:
+        with eng.connect() as conn:
+            rows = conn.execute(sa.text(
+                "SELECT driver_id, lap_number FROM car_telemetry "
+                "WHERE session_id = :s ORDER BY driver_id, lap_number"
+            ), {"s": session_id}).all()
+        return [(int(r.driver_id), int(r.lap_number)) for r in rows]
+    finally:
+        eng.dispose()
+
+
+@pytest.fixture()
+def cached_compare_session(
+    compare_session: tuple[int, int, int],
+) -> Iterator[tuple[int, int, int]]:
+    """compare_session plus ``lap_times`` rows (the cache lookup keys on them)
+    whose fastest lap is lap 3, with no pre-existing car_telemetry. Removes any
+    car_telemetry rows the request committed."""
+    sid, drv_a, drv_b = compare_session
+    eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
+    with eng.begin() as conn:
+        conn.execute(sa.text("DELETE FROM car_telemetry WHERE session_id = :s"), {"s": sid})
+        for did in (drv_a, drv_b):
+            for n in range(1, 6):
+                conn.execute(sa.text(
+                    "INSERT INTO lap_times (session_id, driver_id, lap_number, lap_time_ms, "
+                    "is_pit_out, is_pit_in) VALUES (:s, :d, :n, :ms, false, false)"
+                ), {"s": sid, "d": did, "n": n, "ms": 78000 if n == 3 else 80500})
+    try:
+        assert _cached_telemetry_laps(sid) == []
+        yield sid, drv_a, drv_b
+    finally:
+        with eng.begin() as conn:
+            conn.execute(sa.text("DELETE FROM car_telemetry WHERE session_id = :s"), {"s": sid})
+            conn.execute(sa.text("DELETE FROM lap_times WHERE session_id = :s"), {"s": sid})
+        eng.dispose()
+
+
+def test_compare_persists_telemetry_cache_and_second_request_is_a_hit(
+    client: TestClient, cached_compare_session: tuple[int, int, int]
+) -> None:
+    sid, drv_a, drv_b = cached_compare_session
+    url = f"/api/v1/sessions/{sid}/compare?driver_a={drv_a}&driver_b={drv_b}&channel=Speed"
+    laps_payload = _make_laps_payload(_CAR_A) + _make_laps_payload(_CAR_B)
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.GET, f"{OPENF1}/sessions", json=_SESSIONS_PAYLOAD)
+        rsps.add(responses.GET, f"{OPENF1}/laps", json=laps_payload)
+        rsps.add(responses.GET, f"{OPENF1}/car_data", json=_make_car_data(_CAR_A))
+        rsps.add(responses.GET, f"{OPENF1}/car_data", json=_make_car_data(_CAR_B))
+        first = client.get(url)
+        assert first.status_code == 200, first.text
+        assert len(rsps.calls) > 0
+
+    # Durable: visible from an independent connection, under the lap number the
+    # cache lookup (lap_times fastest) queries.
+    assert _cached_telemetry_laps(sid) == sorted([(drv_a, 3), (drv_b, 3)])
+
+    # Second identical request: zero OpenF1 calls (any call would raise here).
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        second = client.get(url)
+        assert second.status_code == 200, second.text
+        assert len(rsps.calls) == 0
+    assert second.json()["driver_a"]["trace"] == first.json()["driver_a"]["trace"]
+
+
+def test_compare_cache_uses_db_fastest_lap_number_when_openf1_disagrees(
+    client: TestClient, cached_compare_session: tuple[int, int, int]
+) -> None:
+    """If lap_times' fastest lap differs from OpenF1's, the row must be stored
+    under (and fetched for) the lap_times lap number, or it is never hit again."""
+    sid, drv_a, drv_b = cached_compare_session
+    eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
+    with eng.begin() as conn:
+        # lap_times says lap 2 is fastest; OpenF1's payload says lap 3.
+        conn.execute(sa.text(
+            "UPDATE lap_times SET lap_time_ms = 70000 WHERE session_id = :s AND lap_number = 2"
+        ), {"s": sid})
+    eng.dispose()
+
+    def _laps(driver_number: int) -> list[dict]:
+        rows = _make_laps_payload(driver_number)
+        for r in rows:
+            if r["lap_number"] == 2:
+                r["lap_duration"] = 82.0  # OpenF1 disagrees: lap 3 is still its fastest
+        return rows
+
+    def _car(driver_number: int) -> list[dict]:
+        rows = _make_car_data(driver_number)
+        for r in rows:  # lap 2 window starts at 15:02:00
+            r["date"] = r["date"].replace("15:03:", "15:02:")
+        return rows
+
+    url = f"/api/v1/sessions/{sid}/compare?driver_a={drv_a}&driver_b={drv_b}&channel=Speed"
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.GET, f"{OPENF1}/sessions", json=_SESSIONS_PAYLOAD)
+        rsps.add(responses.GET, f"{OPENF1}/laps", json=_laps(_CAR_A) + _laps(_CAR_B))
+        rsps.add(responses.GET, f"{OPENF1}/car_data", json=_car(_CAR_A))
+        rsps.add(responses.GET, f"{OPENF1}/car_data", json=_car(_CAR_B))
+        assert client.get(url).status_code == 200
+    assert _cached_telemetry_laps(sid) == sorted([(drv_a, 2), (drv_b, 2)])
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        assert client.get(url).status_code == 200
+        assert len(rsps.calls) == 0
+
+
+def test_corner_performance_persists_telemetry_cache(
+    client: TestClient, cached_compare_session: tuple[int, int, int]
+) -> None:
+    sid, drv_a, drv_b = cached_compare_session
+    eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
+    with eng.begin() as conn:
+        team_a = conn.scalar(sa.text(
+            "SELECT team_id FROM session_drivers WHERE session_id=:s AND driver_id=:d"
+        ), {"s": sid, "d": drv_a})
+        team_b = conn.scalar(sa.text(
+            "INSERT INTO teams (name) VALUES ('Compare Test Team B') "
+            "ON CONFLICT (name) DO UPDATE SET name=EXCLUDED.name RETURNING id"
+        ))
+        conn.execute(sa.text(
+            "UPDATE session_drivers SET team_id=:t WHERE session_id=:s AND driver_id=:d"
+        ), {"t": team_b, "s": sid, "d": drv_b})
+
+    def _car(driver_number: int) -> list[dict]:
+        rows = _make_car_data(driver_number)
+        for i, r in enumerate(rows):  # one deep, clear corner mid-lap
+            r["speed"] = 300.0 - 220.0 * max(0.0, 1.0 - abs(i - 390) / 40.0)
+        return rows
+
+    url = f"/api/v1/sessions/{sid}/corner-performance?team_a={team_a}&team_b={team_b}"
+    try:
+        laps_payload = _make_laps_payload(_CAR_A) + _make_laps_payload(_CAR_B)
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+            rsps.add(responses.GET, f"{OPENF1}/sessions", json=_SESSIONS_PAYLOAD)
+            rsps.add(responses.GET, f"{OPENF1}/laps", json=laps_payload)
+            rsps.add(responses.GET, f"{OPENF1}/car_data", json=_car(_CAR_A))
+            rsps.add(responses.GET, f"{OPENF1}/car_data", json=_car(_CAR_B))
+            first = client.get(url)
+            assert first.status_code == 200, first.text
+            assert len(rsps.calls) > 0
+        assert _cached_telemetry_laps(sid) == sorted([(drv_a, 3), (drv_b, 3)])
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+            second = client.get(url)
+            assert second.status_code == 200, second.text
+            assert len(rsps.calls) == 0
+    finally:
+        with eng.begin() as conn:
+            conn.execute(sa.text(
+                "UPDATE session_drivers SET team_id=:t WHERE session_id=:s AND driver_id=:d"
+            ), {"t": team_a, "s": sid, "d": drv_b})
+            conn.execute(sa.text("DELETE FROM teams WHERE id=:t"), {"t": team_b})
+        eng.dispose()
