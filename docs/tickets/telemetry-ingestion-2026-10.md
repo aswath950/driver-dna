@@ -40,11 +40,11 @@ P2 = latency & correctness polish.
 | DNA-3 | Done | `fix/hydrate-session-key-self-heal` | 9a3df39 |
 | DNA-4 | Done | `fix/openf1-non-blocking` | bc5afbc |
 | DNA-5 | Done | `fix/cached-trace-parity` | 2290770 |
-| DNA-7 | In progress | `fix/empty-car-data-not-fetched` | — |
-| DNA-8 | In progress | `fix/openf1-auth-detail` | — |
+| DNA-7 | Done | `fix/empty-car-data-not-fetched` | 5b6c45d |
+| DNA-8 | Done | `fix/openf1-auth-detail` | 8d15d16 |
 | DNA-6 | Open: needs OpenF1 access + dev DB restore | — | — |
 
-Backend suite: 273 → 292 passed, ruff clean. Notes from implementation:
+Backend suite: 273 → 297 passed; legacy suite 190 → 194; ruff clean. Notes from implementation:
 - DNA-1 also fixed a latent crash on every cache hit: `samples_to_jsonb`
   writes mixed-precision ISO timestamps, which `pd.to_datetime` rejected. It
   now uses `format="ISO8601"` in compare_service and `CarTelemetry`. The cache
