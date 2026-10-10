@@ -13,7 +13,8 @@ Strategy:
 - One ``get_car_data(session_key, driver_number)`` call per driver
   (no time filter) to get ALL session car_data in a single request.
 - Split the full-session blob into per-lap slices in-memory.
-- Upsert each slice into ``car_telemetry``.
+- Per driver, inside a SAVEPOINT: delete that driver's old rows and upsert the
+  new slices into ``car_telemetry``. A failed driver keeps its previous rows.
 
 Total OpenF1 calls: 1 (laps) + N_drivers.
 """
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import create_engine, delete, func, select, text
+from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -104,15 +105,22 @@ class TelemetryFetcher:
         driver_number: int,
         session_key: int,
         laps_df: pd.DataFrame,
-    ) -> int:
-        """Fetch all car_data for one driver, split into laps, upsert. Returns laps stored."""
+    ) -> tuple[int, int]:
+        """Fetch all car_data for one driver, split into laps, replace its rows.
+
+        Returns ``(laps_stored, rows_replaced)``. All network I/O happens before
+        any write; the delete + upsert then run inside one SAVEPOINT so a
+        failure leaves this driver's previous rows (and the rest of the
+        transaction) untouched. A driver with nothing to store keeps its
+        existing rows rather than being wiped.
+        """
         driver_laps = laps_df[laps_df["driver_number"] == driver_number].copy()
         if "is_pit_out_lap" in driver_laps.columns:
             driver_laps = driver_laps[driver_laps["is_pit_out_lap"] != True]  # noqa: E712
         driver_laps = driver_laps.dropna(subset=["lap_duration", "date_start"])
         if driver_laps.empty:
             logger.warning("driver_number=%d has no usable laps — skipping", driver_number)
-            return 0
+            return 0, 0
 
         # Fetch entire session's car_data for this driver in one API call.
         car_df = self.client.get_car_data(
@@ -125,7 +133,7 @@ class TelemetryFetcher:
                 driver_number,
                 session_key,
             )
-            return 0
+            return 0, 0
 
         car_df = car_df.sort_values("date").reset_index(drop=True)
 
@@ -154,40 +162,23 @@ class TelemetryFetcher:
             })
 
         if not rows:
-            return 0
+            return 0, 0
 
-        upsert_many(
-            self.db,
-            CarTelemetry.__table__,
-            rows=rows,
-            conflict_cols=["session_id", "driver_id", "lap_number"],
-            update_cols=["lap_duration", "samples", "fetched_at"],
-        )
-        return len(rows)
-
-    def _purge_existing(self, session_id: int) -> int:
-        """Delete any previously-cached telemetry for this session.
-
-        Runs inside the same transaction as the re-fetch (the only commit is at
-        the end of :meth:`fetch_session`), so a fetch that bails early — e.g. a
-        stale-key 404 — rolls the delete back and leaves the old cache intact.
-        Only once we have real laps to fetch do we wipe and start fresh, which
-        guarantees stale or partial rows from a previous run never linger.
-        """
-        existing = self.db.execute(
-            select(func.count())
-            .select_from(CarTelemetry)
-            .where(CarTelemetry.session_id == session_id)
-        ).scalar_one()
-        if existing:
-            self.db.execute(
-                delete(CarTelemetry).where(CarTelemetry.session_id == session_id)
+        with self.db.begin_nested():
+            replaced = self.db.execute(
+                delete(CarTelemetry).where(
+                    CarTelemetry.session_id == session_id,
+                    CarTelemetry.driver_id == driver_id,
+                )
+            ).rowcount or 0
+            upsert_many(
+                self.db,
+                CarTelemetry.__table__,
+                rows=rows,
+                conflict_cols=["session_id", "driver_id", "lap_number"],
+                update_cols=["lap_duration", "samples", "fetched_at"],
             )
-            logger.info(
-                "session %d: purged %d existing telemetry rows before re-fetch",
-                session_id, existing,
-            )
-        return int(existing)
+        return len(rows), int(replaced)
 
     def fetch_session(self, session_id: int) -> FetchTelemetryResult:
         result = FetchTelemetryResult(session_id=session_id)
@@ -202,11 +193,18 @@ class TelemetryFetcher:
 
         laps_df = self.client.get_laps(session_key)
         if laps_df.empty:
-            # Empty laps could mean a genuinely lap-less session OR a stale
-            # session_key that 404s. Disambiguate with a cheap existence check
-            # (only on this error path, so the happy path keeps its 1 + N call
-            # budget).
-            if not self.client.session_exists(session_key):
+            # Empty laps could mean a genuinely lap-less session, a stale
+            # session_key that 404s, or a transient failure. Disambiguate with
+            # the tri-state check (only on this error path, so the happy path
+            # keeps its 1 + N call budget). Only "not_found" is a stale key.
+            status = self.client.session_status(session_key)
+            if status == "unknown":
+                result.errors.append(
+                    f"OpenF1 could not be reached to load laps for "
+                    f"session_key={session_key} (transient upstream failure) — "
+                    "please retry."
+                )
+            elif status == "not_found":
                 logger.warning(
                     "session %d: openf1_session_key=%d not found on OpenF1 (stale key)",
                     session_id, session_key,
@@ -220,21 +218,10 @@ class TelemetryFetcher:
                 )
             return result
 
-        # Telemetry exists for this session? Wipe it and re-fetch from scratch so
-        # stale/partial rows from a previous run can't survive. Safe to do here:
-        # we have confirmed real laps, and the whole job commits atomically below.
-        result.deleted_existing = self._purge_existing(session_id)
-        if result.deleted_existing:
-            print(
-                f"  purged {result.deleted_existing} existing telemetry rows — "
-                "fetching fresh",
-                flush=True,
-            )
-
         for driver_number, driver_id in sorted(car_to_driver.items()):
             print(f"  driver_number={driver_number} driver_id={driver_id} …", flush=True)
             try:
-                stored = self._process_driver(
+                stored, replaced = self._process_driver(
                     session_id=session_id,
                     driver_id=driver_id,
                     driver_number=driver_number,
@@ -242,6 +229,7 @@ class TelemetryFetcher:
                     laps_df=laps_df,
                 )
                 result.laps_stored += stored
+                result.deleted_existing += replaced
                 result.drivers_processed += 1
                 print(f"    stored {stored} laps", flush=True)
             except Exception as exc:
@@ -249,11 +237,13 @@ class TelemetryFetcher:
                 logger.exception("etl.fetch_telemetry error: %s", msg)
                 result.errors.append(msg)
 
-        # Mark session as fully fetched.
-        self.db.execute(
-            text("UPDATE sessions SET telemetry_fetched_at = NOW() WHERE id = :sid"),
-            {"sid": session_id},
-        )
+        # Only mark the session fully fetched when every driver succeeded; a
+        # partial run must not look complete. Successful drivers still commit.
+        if not result.errors:
+            self.db.execute(
+                text("UPDATE sessions SET telemetry_fetched_at = NOW() WHERE id = :sid"),
+                {"sid": session_id},
+            )
         self.db.commit()
         return result
 

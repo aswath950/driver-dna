@@ -8,6 +8,7 @@ with query-param matchers. Runs against the real Postgres DB via ``clean_db``.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 import responses
 import sqlalchemy as sa
@@ -53,7 +54,7 @@ def _key_in_db(engine: sa.Engine, session_id: int) -> int | None:
 
 
 def _mock_stale_probe(session_key: int) -> None:
-    """/sessions?session_key=K returns empty → session_exists() is False."""
+    """/sessions?session_key=K returns empty → session_status() == "not_found"."""
     responses.add(
         responses.GET, f"{OPENF1_BASE}/sessions", json=[], status=200,
         match=[matchers.query_param_matcher({"session_key": str(session_key)})],
@@ -124,3 +125,21 @@ def test_unresolvable_session_reported(clean_db: sa.Engine) -> None:
     assert res.status == "unresolved"
     assert _key_in_db(clean_db, sid) == 960    # untouched
     assert res.status in refresh_session_key._FAILURE_STATUSES
+
+
+@patch("src.openf1.time.sleep")
+@responses.activate
+def test_unknown_status_does_not_rewrite_key(mock_sleep, clean_db: sa.Engine) -> None:
+    sid = _seed_session(clean_db, session_key=9472)
+    # Probe fails transiently (503) -> "unknown", which is NOT a stale key.
+    responses.add(
+        responses.GET, f"{OPENF1_BASE}/sessions", status=503,
+        match=[matchers.query_param_matcher({"session_key": "9472"})],
+    )
+
+    (res,) = refresh_session_key.run(session_id=sid)
+
+    assert res.status == "error"
+    assert "retry" in res.message
+    assert _key_in_db(clean_db, sid) == 9472           # untouched, no re-resolve
+    assert all("/meetings" not in c.request.url for c in responses.calls)
