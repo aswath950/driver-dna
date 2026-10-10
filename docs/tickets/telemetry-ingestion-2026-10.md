@@ -42,7 +42,7 @@ P2 = latency & correctness polish.
 | DNA-5 | Done | `fix/cached-trace-parity` | 2290770 |
 | DNA-7 | Done | `fix/empty-car-data-not-fetched` | 5b6c45d |
 | DNA-8 | Done | `fix/openf1-auth-detail` | 8d15d16 |
-| DNA-6 | Open: needs OpenF1 access + dev DB restore | — | — |
+| DNA-6 | Backfill done in `driver_dna_restorecheck`; swap into `driver_dna` pending (owner) | — | — |
 
 Backend suite: 273 → 297 passed; legacy suite 190 → 194; ruff clean. Notes from implementation:
 - DNA-1 also fixed a latent crash on every cache hit: `samples_to_jsonb`
