@@ -40,6 +40,8 @@ P2 = latency & correctness polish.
 | DNA-3 | Done | `fix/hydrate-session-key-self-heal` | 9a3df39 |
 | DNA-4 | Done | `fix/openf1-non-blocking` | bc5afbc |
 | DNA-5 | Done | `fix/cached-trace-parity` | 2290770 |
+| DNA-7 | In progress | `fix/empty-car-data-not-fetched` | — |
+| DNA-8 | In progress | `fix/openf1-auth-detail` | — |
 | DNA-6 | Open: needs OpenF1 access + dev DB restore | — | — |
 
 Backend suite: 273 → 292 passed, ruff clean. Notes from implementation:
@@ -219,6 +221,50 @@ the cache path produces identical (or within float tolerance) outputs.
 Existing suite and ruff pass.
 
 **Files.** `backend/app/services/compare_service.py`, tests.
+
+---
+
+## DNA-7 (P1): Empty `/car_data` must not mark a session as fetched
+
+**Problem.** Found by the reproduction run after DNA-2. When OpenF1 returns an
+empty `/car_data` for a driver who has usable laps, `_process_driver` returns
+`(0, 0)` without raising. If that happens for every driver, `fetch-telemetry`
+exits 0 with `errors: []`, `laps_stored: 0`, and still stamps
+`sessions.telemetry_fetched_at`. `/pipeline/telemetry-status` and `/featured`
+`has_telemetry` then report the session as cached while `car_telemetry` is
+empty, so every compare goes live. Typical causes: OpenF1 hasn't published
+car_data yet, or a silent upstream glitch.
+
+**Fix.** A driver with usable laps but no car_data (or no lap with at least 2
+samples) is recorded in `result.errors` with a clear message. That driver's
+previous rows are still kept. A driver with no usable laps (e.g. DNS) stays a
+non-error. Since `result.errors` is now non-empty, the session isn't stamped
+and the CLI exits non-zero.
+
+**Acceptance.** Tests: all-empty car_data → errors non-empty, not stamped; a
+driver with no usable laps → not an error. Existing suite and ruff pass.
+
+---
+
+## DNA-8 (P2): Surface OpenF1's 401 reason instead of a generic auth error
+
+**Problem.** During a live F1 session, OpenF1 returns 401 for all
+unauthenticated calls, past sessions included, with a JSON `detail` explaining
+why ("Live F1 session in progress… restricted to authenticated users until the
+session ends"). `src/openf1.py` raises `OpenF1AuthError` with a generic "The
+API may now require authentication" message and discards the response body.
+The ETL CLI prints a raw traceback, and the pipeline SSE stream shows the same.
+Users can't tell "come back after the session" from "the API changed".
+
+**Fix.** Include OpenF1's `detail` (or a truncated body) in the
+`OpenF1AuthError` message. Make the ETL CLI (`backend/app/etl/__main__.py`)
+report `OpenF1AuthError` as one clear error line with a non-zero exit, not a
+traceback. Keep the API's existing 401/`UpstreamError` mapping, carrying the
+detail through.
+
+**Acceptance.** Tests: a 401 with a `detail` body puts that text in the raised
+error. The CLI prints a one-line error and exits non-zero on `OpenF1AuthError`.
+Existing backend and legacy suites and ruff pass.
 
 ---
 
