@@ -845,3 +845,33 @@ def test_corner_performance_persists_telemetry_cache(
             ), {"t": team_a, "s": sid, "d": drv_b})
             conn.execute(sa.text("DELETE FROM teams WHERE id=:t"), {"t": team_b})
         eng.dispose()
+
+
+def test_failed_cache_write_does_not_break_request_that_reads_circuit(
+    client: TestClient,
+    cached_compare_session: tuple[int, int, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing write-through is non-fatal: TimeDelta reads ``circuit``
+    attributes *after* the telemetry fetch, so the request session must not be
+    rolled back/expired by the failure."""
+    from app.db.repositories import telemetry as telemetry_repo
+
+    async def _boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("simulated cache write failure")
+
+    monkeypatch.setattr(telemetry_repo, "save_lap", _boom)
+    sid, drv_a, drv_b = cached_compare_session
+    laps_payload = _make_laps_payload(_CAR_A) + _make_laps_payload(_CAR_B)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.GET, f"{OPENF1}/sessions", json=_SESSIONS_PAYLOAD)
+        rsps.add(responses.GET, f"{OPENF1}/laps", json=laps_payload)
+        rsps.add(responses.GET, f"{OPENF1}/car_data", json=_make_car_data(_CAR_A))
+        rsps.add(responses.GET, f"{OPENF1}/car_data", json=_make_car_data(_CAR_B))
+        r = client.get(
+            f"/api/v1/sessions/{sid}/compare"
+            f"?driver_a={drv_a}&driver_b={drv_b}&channel=TimeDelta"
+        )
+    assert r.status_code == 200, r.text
+    assert len(r.json()["driver_a"]["trace"]) == N_POINTS
+    assert _cached_telemetry_laps(sid) == []
