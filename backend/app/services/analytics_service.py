@@ -14,8 +14,9 @@ here is a thin adapter that pulls ``lap_times`` / ``session_drivers`` /
 Notes
 -----
 - ``driver_number`` in race_engine = our ``session_drivers.car_number``.
-- Our DB has no telemetry traces (only lap_times) — compare endpoints
-  fetch live from OpenF1 via :mod:`app.services.compare_service`.
+- ``lap_times`` holds lap aggregates only; high-frequency telemetry traces
+  live in ``car_telemetry``, which the compare endpoints read cache-first and
+  fill from OpenF1 on a miss via :mod:`app.services.compare_service`.
 - The DB only has each driver's FINAL classification in ``race_results``,
   not their per-lap position. We synthesise a per-lap position table from
   lap completion times (:func:`src.race_engine.lap_end_times`) — sufficient
