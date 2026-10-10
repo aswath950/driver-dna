@@ -153,7 +153,7 @@ async def compare(
             channel=channel,
         )
     except OpenF1AuthError as exc:
-        raise UpstreamError(_OPENF1_401_MSG) from exc
+        raise UpstreamError(str(exc) or _OPENF1_401_MSG) from exc
     return ComparePayload.model_validate(payload)
 
 
@@ -183,7 +183,7 @@ async def compare_sectors(
             driver_b_id=driver_b,
         )
     except OpenF1AuthError as exc:
-        raise UpstreamError(_OPENF1_401_MSG) from exc
+        raise UpstreamError(str(exc) or _OPENF1_401_MSG) from exc
     return SectorTimesPayload.model_validate(payload)
 
 
@@ -212,7 +212,7 @@ async def compare_track_map(
             driver_b_id=driver_b,
         )
     except OpenF1AuthError as exc:
-        raise UpstreamError(_OPENF1_401_MSG) from exc
+        raise UpstreamError(str(exc) or _OPENF1_401_MSG) from exc
     return TrackMapPayload.model_validate(payload)
 
 
@@ -334,5 +334,5 @@ async def corner_performance(
             team_b_id=team_b,
         )
     except OpenF1AuthError as exc:
-        raise UpstreamError(_OPENF1_401_MSG) from exc
+        raise UpstreamError(str(exc) or _OPENF1_401_MSG) from exc
     return CornerPerformancePayload.model_validate(payload)

@@ -50,7 +50,43 @@ _CAR_DATA_COLS = [
 
 
 class OpenF1AuthError(Exception):
-    """Raised when the OpenF1 API returns 401 Unauthorized."""
+    """Raised when the OpenF1 API returns 401 Unauthorized.
+
+    ``str(exc)`` carries OpenF1's own explanation of the refusal (its JSON
+    ``detail``, else a truncated body) so callers can tell "a live session is
+    in progress, retry later" from "the API now requires a key".
+    ``detail`` holds just that explanation, or ``None`` if the body had none.
+    """
+
+    def __init__(self, message: str, detail: str | None = None) -> None:
+        super().__init__(message)
+        self.detail = detail
+
+
+_AUTH_GENERIC_MSG = (
+    "OpenF1 API returned 401 Unauthorized. "
+    "The API may now require authentication."
+)
+_AUTH_BODY_MAX_CHARS = 200
+
+
+def _auth_error_from_response(resp: requests.Response | None) -> OpenF1AuthError:
+    """Build an OpenF1AuthError that surfaces why OpenF1 answered 401."""
+    detail: str | None = None
+    if resp is not None:
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get("detail"):
+            detail = str(body["detail"]).strip()
+        if not detail:
+            text = (getattr(resp, "text", "") or "").strip()
+            if text:
+                detail = text[:_AUTH_BODY_MAX_CHARS]
+    if not detail:
+        return OpenF1AuthError(_AUTH_GENERIC_MSG)
+    return OpenF1AuthError(f"OpenF1 API returned 401 Unauthorized: {detail}", detail)
 
 
 class OpenF1UnavailableError(Exception):
@@ -159,10 +195,7 @@ class OpenF1Client:
                 return pd.DataFrame(data)
             except requests.HTTPError as exc:
                 if exc.response is not None and exc.response.status_code == 401:
-                    raise OpenF1AuthError(
-                        "OpenF1 API returned 401 Unauthorized. "
-                        "The API may now require authentication."
-                    ) from exc
+                    raise _auth_error_from_response(exc.response) from exc
                 # 404 is a definitive "no such resource" — OpenF1 answers this
                 # way for an unknown meeting_name rather than 200 with an empty
                 # body. Short-circuit: retrying cannot change it, and a strict
@@ -295,10 +328,7 @@ class OpenF1Client:
             try:
                 resp = self._session.get(url, params=params, timeout=self.timeout)
                 if resp.status_code == 401:
-                    raise OpenF1AuthError(
-                        "OpenF1 API returned 401 Unauthorized. "
-                        "The API may now require authentication."
-                    )
+                    raise _auth_error_from_response(resp)
                 if resp.status_code == 404:
                     return "not_found"
                 resp.raise_for_status()
