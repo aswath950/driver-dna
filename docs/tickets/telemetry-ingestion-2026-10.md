@@ -31,6 +31,31 @@ one per usable lap, at full resolution.
 Priorities: P0 = root cause of the reported symptom, P1 = data-loss / integrity,
 P2 = latency & correctness polish.
 
+## Status (2026-10-10)
+
+| Ticket | Status | Branch | Merge commit |
+|---|---|---|---|
+| DNA-1 | Done | `fix/telemetry-cache-commit` | 772e6ec |
+| DNA-2 | Done | `fix/fetch-telemetry-failure-safety` | 1660c43 |
+| DNA-3 | Done | `fix/hydrate-session-key-self-heal` | 9a3df39 |
+| DNA-4 | Done | `fix/openf1-non-blocking` | bc5afbc |
+| DNA-5 | Done | `fix/cached-trace-parity` | 2290770 |
+| DNA-6 | Open: needs OpenF1 access + dev DB restore | — | — |
+
+Backend suite: 273 → 292 passed, ruff clean. Notes from implementation:
+- DNA-1 also fixed a latent crash on every cache hit: `samples_to_jsonb`
+  writes mixed-precision ISO timestamps, which `pd.to_datetime` rejected. It
+  now uses `format="ISO8601"` in compare_service and `CarTelemetry`. The cache
+  write uses its own short-lived session, so a failed write never touches the
+  request session or its loaded ORM objects.
+- DNA-3: the self-heal covers a changed `session_key` under a stable
+  `meeting_key`. If OpenF1 ever renumbers `meeting_key`, `_upsert_event`
+  creates a new event and the old event + sessions remain as stale rows (not
+  addressed; no evidence it happens today).
+- DNA-5 measured on real FastF1 car data (Miami 2026 Q): cached traces were up
+  to 0.8–1.0 s off mid-lap in cumtime and up to 0.35 s off in TimeDelta vs
+  live, before the fix.
+
 ---
 
 ## DNA-1 (P0): Persist the request-time telemetry write-through cache
@@ -202,7 +227,18 @@ Existing suite and ruff pass.
 OpenF1 blocks unauthenticated access to all data, including past sessions,
 while an F1 session is live (HTTP 401). Once it is open again:
 
+0. Restore the dev DB first (see "Dev DB incident" below).
 1. Re-hydrate 2026 Australian GP sessions so `lap_times.date_start` is filled
    (needed by gap-to-leader and DNA-5).
 2. `python -m app.etl fetch-telemetry` for sessions 1–5.
 3. Spot-check that `/compare` on those sessions makes zero OpenF1 calls.
+
+### Dev DB incident (2026-10-10)
+
+During implementation, two agent worktrees were created from a stale
+`origin/main` (d49242c). That base predates the dedicated test DB (56a38bd),
+so its test suite seeded and truncated the **dev** database `driver_dna`. The
+dev data was replaced by the synthetic seed (72 "Round N YYYY" sessions). A
+`pg_dump` taken before any work started has been restored and verified into
+`driver_dna_restorecheck` (6 sessions, 3,142 laps, 299 telemetry rows, alembic
+0009). It still needs to be swapped in as `driver_dna`.
