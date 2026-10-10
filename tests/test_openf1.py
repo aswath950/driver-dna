@@ -14,6 +14,7 @@ import responses as responses_lib
 
 from openf1 import (
     BASE_URL,
+    OpenF1AuthError,
     OpenF1Client,
     OpenF1UnavailableError,
     validate_dataframe,
@@ -538,3 +539,47 @@ class TestStrictMode:
         assert client.get_laps(session_key=1).empty
         # A single request, not three.
         assert len(responses_lib.calls) == 1
+
+
+# ===========================================================================
+# 401 handling: surface OpenF1's own reason
+# ===========================================================================
+
+class TestAuthErrorDetail:
+    DETAIL = "Live F1 session in progress. Access restricted until the session ends."
+
+    @responses_lib.activate
+    def test_json_detail_in_message(self):
+        responses_lib.add(
+            responses_lib.GET, f"{BASE_URL}/laps",
+            json={"detail": self.DETAIL}, status=401,
+        )
+        with pytest.raises(OpenF1AuthError) as ei:
+            OpenF1Client(mode="historical").get_laps(session_key=1)
+        assert self.DETAIL in str(ei.value)
+
+    @responses_lib.activate
+    def test_non_json_body_truncated(self):
+        responses_lib.add(
+            responses_lib.GET, f"{BASE_URL}/laps", body="x" * 500, status=401,
+        )
+        with pytest.raises(OpenF1AuthError) as ei:
+            OpenF1Client(mode="historical").get_laps(session_key=1)
+        assert "x" * 200 in str(ei.value)
+        assert "x" * 201 not in str(ei.value)
+
+    @responses_lib.activate
+    def test_empty_body_falls_back_to_generic(self):
+        responses_lib.add(responses_lib.GET, f"{BASE_URL}/laps", body="", status=401)
+        with pytest.raises(OpenF1AuthError, match="may now require authentication"):
+            OpenF1Client(mode="historical").get_laps(session_key=1)
+
+    @responses_lib.activate
+    def test_session_status_carries_detail(self):
+        responses_lib.add(
+            responses_lib.GET, f"{BASE_URL}/sessions",
+            json={"detail": self.DETAIL}, status=401,
+        )
+        with pytest.raises(OpenF1AuthError) as ei:
+            OpenF1Client(mode="historical").session_status(1)
+        assert self.DETAIL in str(ei.value)
