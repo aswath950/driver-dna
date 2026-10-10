@@ -60,3 +60,9 @@ web/out/
 web/.env.local
 web/.env*.local
 web/.vercel
+.repomixignore
+.gitignore
+.gitignore
+.rtk/filters.toml
+.gitignore
+CLAUDE.md
