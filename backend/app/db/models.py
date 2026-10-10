@@ -390,7 +390,7 @@ class CarTelemetry(Base):
 
     Reconstruct as a DataFrame with::
 
-        pd.DataFrame({**samples, "date": pd.to_datetime(samples["dates"], utc=True)})
+        pd.DataFrame({**samples, "date": pd.to_datetime(samples["dates"], utc=True, format="ISO8601")})
     """
 
     __tablename__ = "car_telemetry"
