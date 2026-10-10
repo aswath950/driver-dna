@@ -349,3 +349,99 @@ def test_unknown_session_status_is_not_reported_as_stale_key(
     assert len(result.errors) == 1
     assert "stale key" not in result.errors[0]
     assert "retry" in result.errors[0]
+
+
+# --- empty car_data must not look fetched (DNA-7) ---------------------------
+
+
+def _mock_laps_for_both(*, pit_out_driver: int | None = None) -> None:
+    responses.add(responses.GET, f"{OPENF1_BASE}/laps", json=[
+        {"driver_number": n, "lap_number": 5, "lap_duration": 80.0,
+         "is_pit_out_lap": n == pit_out_driver, "session_key": _VALID_KEY,
+         "date_start": "2099-04-01T15:01:00+00:00"}
+        for n in (_DRIVER_NUMBER, _DRIVER_B)
+    ], status=200)
+
+
+def _car_data_for(n: int, *, empty: bool) -> None:
+    match = [responses.matchers.query_param_matcher(
+        {"session_key": str(_VALID_KEY), "driver_number": str(n)}
+    )]
+    responses.add(
+        responses.GET, f"{OPENF1_BASE}/car_data",
+        json=[] if empty else [
+            {"driver_number": n, "date": f"2099-04-01T15:01:{s:02d}+00:00",
+             "speed": 300 + s, "throttle": 100, "brake": 0, "n_gear": 7,
+             "rpm": 11000, "drs": 1, "session_key": _VALID_KEY}
+            for s in (10, 40, 59)
+        ],
+        match=match,
+    )
+
+
+@responses.activate
+def test_empty_car_data_for_all_drivers_is_error_and_not_stamped(
+    clean_db: sa.Engine,
+) -> None:
+    sid, did_a, did_b = _seed_two_drivers(clean_db)
+    _seed_old_rows(clean_db, sid, [did_a, did_b])
+    _mock_laps_for_both()
+    _car_data_for(_DRIVER_NUMBER, empty=True)
+    _car_data_for(_DRIVER_B, empty=True)
+
+    result = fetch_telemetry.run(session_id=sid)
+
+    assert result.laps_stored == 0
+    assert result.drivers_processed == 0
+    assert len(result.errors) == 2
+    for n in (_DRIVER_NUMBER, _DRIVER_B):
+        assert any(
+            e.startswith(f"driver_number={n}:") and "no car_data" in e
+            and "1 usable laps" in e
+            for e in result.errors
+        )
+    by_driver = _rows_by_driver(clean_db, sid)
+    assert by_driver[did_a]["dates"] == ["OLD"]        # previous rows intact
+    assert by_driver[did_b]["dates"] == ["OLD"]
+    assert _fetched_at(clean_db, sid) is None          # not stamped
+
+
+@responses.activate
+def test_car_data_outside_every_lap_window_is_error(clean_db: sa.Engine) -> None:
+    sid, did_a, _ = _seed_two_drivers(clean_db)
+    _seed_old_rows(clean_db, sid, [did_a])
+    _mock_laps_for_both()
+    # Driver 7: samples exist but none fall inside the lap window.
+    responses.add(
+        responses.GET, f"{OPENF1_BASE}/car_data",
+        json=[{"driver_number": _DRIVER_NUMBER,
+               "date": f"2099-04-01T16:00:{s:02d}+00:00", "speed": 300,
+               "throttle": 100, "brake": 0, "n_gear": 7, "rpm": 11000,
+               "drs": 1, "session_key": _VALID_KEY} for s in (10, 40)],
+        match=[responses.matchers.query_param_matcher(
+            {"session_key": str(_VALID_KEY), "driver_number": str(_DRIVER_NUMBER)})],
+    )
+    _car_data_for(_DRIVER_B, empty=False)
+
+    result = fetch_telemetry.run(session_id=sid)
+
+    assert result.drivers_processed == 1
+    assert len(result.errors) == 1
+    assert f"driver_number={_DRIVER_NUMBER}:" in result.errors[0]
+    assert _rows_by_driver(clean_db, sid)[did_a]["dates"] == ["OLD"]
+    assert _fetched_at(clean_db, sid) is None
+
+
+@responses.activate
+def test_driver_with_no_usable_laps_is_not_an_error(clean_db: sa.Engine) -> None:
+    sid, _, _ = _seed_two_drivers(clean_db)
+    # Driver 11's only lap is a pit-out lap -> no usable laps, no car_data call.
+    _mock_laps_for_both(pit_out_driver=_DRIVER_B)
+    _car_data_for(_DRIVER_NUMBER, empty=False)
+
+    result = fetch_telemetry.run(session_id=sid)
+
+    assert result.errors == []
+    assert result.drivers_processed == 2
+    assert result.laps_stored == 1
+    assert _fetched_at(clean_db, sid) is not None
