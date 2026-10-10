@@ -200,3 +200,152 @@ def test_refetch_wipes_existing_and_starts_fresh(clean_db: sa.Engine) -> None:
     fresh_samples = rows[0][1]
     assert fresh_samples["dates"] != ["OLD"]           # overwritten, not stale
     assert len(fresh_samples["speed"]) == 3            # the three new samples
+
+
+# --- failure-safety (DNA-2) -------------------------------------------------
+
+_DRIVER_B = 11
+
+
+def _seed_two_drivers(engine: sa.Engine) -> tuple[int, int, int]:
+    """Seed the single-driver session plus a second driver (car 11)."""
+    sid, did_a = _seed_session_with_driver(engine, session_key=_VALID_KEY)
+    with Session(engine) as db:
+        team_id = db.execute(sa.select(Team.id)).scalar_one()
+        drv = Driver(code="SYB", full_name="Syn B", current_team_id=team_id)
+        db.add(drv)
+        db.flush()
+        db.add(SessionDriver(
+            session_id=sid, driver_id=drv.id, team_id=team_id, car_number=_DRIVER_B,
+        ))
+        did_b = drv.id
+        db.commit()
+    return sid, did_a, did_b
+
+
+def _mock_two_driver_laps_and_car_data(*, fail_driver: int | None = None) -> None:
+    responses.add(responses.GET, f"{OPENF1_BASE}/laps", json=[
+        {"driver_number": n, "lap_number": 5, "lap_duration": 80.0,
+         "is_pit_out_lap": False, "session_key": _VALID_KEY,
+         "date_start": "2099-04-01T15:01:00+00:00"}
+        for n in (_DRIVER_NUMBER, _DRIVER_B)
+    ], status=200)
+    for n in (_DRIVER_NUMBER, _DRIVER_B):
+        match = [responses.matchers.query_param_matcher(
+            {"session_key": str(_VALID_KEY), "driver_number": str(n)}
+        )]
+        if n == fail_driver:
+            responses.add(
+                responses.GET, f"{OPENF1_BASE}/car_data", status=500, match=match,
+            )
+            continue
+        responses.add(
+            responses.GET, f"{OPENF1_BASE}/car_data",
+            json=[
+                {"driver_number": n, "date": f"2099-04-01T15:01:{s:02d}+00:00",
+                 "speed": 300 + s, "throttle": 100, "brake": 0, "n_gear": 7,
+                 "rpm": 11000, "drs": 1, "session_key": _VALID_KEY}
+                for s in (10, 40, 59)
+            ],
+            match=match,
+        )
+
+
+def _fetched_at(engine: sa.Engine, session_id: int):
+    with Session(engine) as db:
+        return db.get(SessionRow, session_id).telemetry_fetched_at
+
+
+def _seed_old_rows(engine: sa.Engine, sid: int, driver_ids: list[int]) -> None:
+    with Session(engine) as db:
+        db.add_all([
+            CarTelemetry(
+                session_id=sid, driver_id=d, lap_number=5, lap_duration=999.0,
+                samples={"dates": ["OLD"], "speed": [1]},
+            )
+            for d in driver_ids
+        ])
+        db.commit()
+
+
+def _rows_by_driver(engine: sa.Engine, sid: int) -> dict[int, dict]:
+    with Session(engine) as db:
+        rows = db.execute(
+            sa.select(CarTelemetry.driver_id, CarTelemetry.samples)
+            .where(CarTelemetry.session_id == sid)
+        ).all()
+    return {int(r[0]): r[1] for r in rows}
+
+
+@patch("src.openf1.time.sleep")
+@responses.activate
+def test_failed_driver_keeps_old_rows_and_session_not_stamped(
+    mock_sleep, clean_db: sa.Engine
+) -> None:
+    sid, did_a, did_b = _seed_two_drivers(clean_db)
+    _seed_old_rows(clean_db, sid, [did_a, did_b])
+    # Driver 11 fails upstream; driver 7 succeeds.
+    _mock_two_driver_laps_and_car_data(fail_driver=_DRIVER_B)
+
+    result = fetch_telemetry.run(session_id=sid)
+
+    assert result.drivers_processed == 1
+    assert len(result.errors) == 1 and f"driver_number={_DRIVER_B}" in result.errors[0]
+    by_driver = _rows_by_driver(clean_db, sid)
+    assert by_driver[did_a]["dates"] != ["OLD"]        # refreshed
+    assert by_driver[did_b]["dates"] == ["OLD"]        # previous rows intact
+    assert _fetched_at(clean_db, sid) is None          # not stamped
+
+
+@responses.activate
+def test_db_error_for_one_driver_does_not_roll_back_others(
+    clean_db: sa.Engine,
+) -> None:
+    sid, did_a, did_b = _seed_two_drivers(clean_db)
+    _seed_old_rows(clean_db, sid, [did_a, did_b])
+    _mock_two_driver_laps_and_car_data()
+
+    real_upsert = fetch_telemetry.upsert_many
+
+    def flaky_upsert(db, table, *, rows, **kw):
+        if rows[0]["driver_id"] == did_a:
+            db.execute(sa.text("SELECT 1/0"))  # real DB error aborts the txn
+        return real_upsert(db, table, rows=rows, **kw)
+
+    with patch.object(fetch_telemetry, "upsert_many", flaky_upsert):
+        result = fetch_telemetry.run(session_id=sid)
+
+    assert result.drivers_processed == 1
+    assert len(result.errors) == 1
+    by_driver = _rows_by_driver(clean_db, sid)
+    assert by_driver[did_a]["dates"] == ["OLD"]        # savepoint rolled back
+    assert by_driver[did_b]["dates"] != ["OLD"]        # later driver unaffected
+    assert _fetched_at(clean_db, sid) is None
+
+
+@responses.activate
+def test_all_drivers_ok_stamps_session(clean_db: sa.Engine) -> None:
+    sid, _, _ = _seed_two_drivers(clean_db)
+    _mock_two_driver_laps_and_car_data()
+
+    result = fetch_telemetry.run(session_id=sid)
+
+    assert result.errors == []
+    assert result.drivers_processed == 2
+    assert _fetched_at(clean_db, sid) is not None
+
+
+@patch("src.openf1.time.sleep")
+@responses.activate
+def test_unknown_session_status_is_not_reported_as_stale_key(
+    mock_sleep, clean_db: sa.Engine
+) -> None:
+    sid = _seed_session(clean_db, session_key=_STALE_KEY)
+    responses.add(responses.GET, f"{OPENF1_BASE}/laps", json=[], status=200)
+    responses.add(responses.GET, f"{OPENF1_BASE}/sessions", status=503)
+
+    result = fetch_telemetry.run(session_id=sid)
+
+    assert len(result.errors) == 1
+    assert "stale key" not in result.errors[0]
+    assert "retry" in result.errors[0]
