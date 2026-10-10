@@ -288,3 +288,19 @@ dev data was replaced by the synthetic seed (72 "Round N YYYY" sessions). A
 `pg_dump` taken before any work started has been restored and verified into
 `driver_dna_restorecheck` (6 sessions, 3,142 laps, 299 telemetry rows, alembic
 0009). It still needs to be swapped in as `driver_dna`.
+
+### DNA-6 outcome (2026-10-10, ~10:40 UTC, real OpenF1)
+
+Run against `driver_dna_restorecheck` (the restored dev data), not the live
+`driver_dna`:
+- `hydrate --year 2026 --gp "Australian Grand Prix"`: idempotent (same session
+  ids 1–5, no duplicates). `lap_times.date_start` is now filled except for the
+  untimed lap 1 rows.
+- `fetch-telemetry` sessions 1–5: FP1 382, FP2 436, FP3 278, Q 235, R 928
+  laps. The Race's whole-session `/car_data` per driver did not time out (70 s
+  total). Q's first run hit HTTP 429 for one driver: 21 drivers were stored,
+  the session was not stamped, and the CLI exited 1 (DNA-2 working). A rerun
+  completed it.
+- Live write-through check: `/compare` on R with both fastest laps evicted.
+  Call 1 made 3 OpenF1 calls in 2.29 s and the rows were visible from a fresh
+  connection. Call 2 made 0 OpenF1 calls in 0.06 s.
