@@ -93,11 +93,21 @@ def _refresh_one(db: Session, session_id: int, client: OpenF1Client) -> RefreshR
     res.old_key = int(srow.openf1_session_key) if srow.openf1_session_key is not None else None
 
     # If the stored key still resolves, there's nothing to fix.
-    if res.old_key is not None and client.session_exists(res.old_key):
-        res.status = "ok"
-        res.new_key = res.old_key
-        res.message = "current openf1_session_key still valid — no change"
-        return res
+    if res.old_key is not None:
+        key_status = client.session_status(res.old_key)
+        if key_status == "exists":
+            res.status = "ok"
+            res.new_key = res.old_key
+            res.message = "current openf1_session_key still valid — no change"
+            return res
+        if key_status == "unknown":
+            # Could not verify — NOT proof the key is stale; don't rewrite it.
+            res.status = "error"
+            res.message = (
+                f"OpenF1 could not be reached to verify openf1_session_key="
+                f"{res.old_key} (transient upstream failure) — please retry"
+            )
+            return res
 
     event = db.get(Event, srow.event_id)
     season = db.get(Season, event.season_id) if event is not None else None
