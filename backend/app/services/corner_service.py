@@ -9,6 +9,7 @@ Mirrors the structure of compare_service.py:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import pandas as pd
@@ -21,6 +22,7 @@ from app.db.repositories import circuits as circuits_repo
 from app.services import corner_compute as cc
 from app.services.compare_service import (
     _fetch_fastest_lap_data,
+    _fetch_laps_or_raise,
     _resolve_session_key,
 )
 from src.openf1 import OpenF1Client
@@ -156,11 +158,12 @@ async def build_corner_performance_payload(
             )
             if data is None and laps_df is None:
                 # Cache miss — fetch laps once from OpenF1 and retry
-                laps_df = client.get_laps(session_key)
-                if laps_df.empty:
-                    raise UpstreamError(
-                        f"OpenF1 returned no laps for session_key={session_key}"
-                    )
+                # Blocking client: run off the event loop. Also disambiguates
+                # stale-key vs transient failures on an empty result.
+                laps_df = await asyncio.to_thread(
+                    _fetch_laps_or_raise,
+                    client, session_key=session_key, session_id=session_id,
+                )
                 data = await _fetch_driver_data(
                     db, session_id, driver_id, car_number,
                     client, session_key, laps_df,
