@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import sqlalchemy as sa
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -269,7 +270,62 @@ class SessionHydrator:
         type_: SessionType,
         date_start,
         openf1_session_key: int,
+        allow_key_repair: bool = True,
     ) -> int:
+        """Upsert a session, repairing a changed OpenF1 key in place.
+
+        ``sessions`` is unique only on ``openf1_session_key``. If OpenF1 hands
+        back a different key for a weekend session we already have, conflicting
+        on the key alone would INSERT a duplicate row. So when the key is new
+        but exactly one row exists for ``(event_id, type)``, that row's key is
+        updated in place (keeping its id and children). With zero or several
+        matching rows, or when ``allow_key_repair`` is False (two OpenF1
+        sessions in this meeting map to the same type), a new row is inserted.
+        """
+        by_key = self.db.execute(
+            sa.select(SessionRow.__table__.c.id).where(
+                SessionRow.__table__.c.openf1_session_key == openf1_session_key
+            )
+        ).first()
+        if by_key is None:
+            siblings = self.db.execute(
+                sa.select(
+                    SessionRow.__table__.c.id,
+                    SessionRow.__table__.c.openf1_session_key,
+                ).where(
+                    SessionRow.__table__.c.event_id == event_id,
+                    SessionRow.__table__.c.type == type_,
+                )
+            ).all()
+            if siblings and not allow_key_repair:
+                logger.warning(
+                    "not repairing session key for event_id=%s type=%s: OpenF1 "
+                    "returns several sessions of this type in the meeting; "
+                    "inserting new session with key=%s",
+                    event_id, type_.value, openf1_session_key,
+                )
+            elif len(siblings) > 1:
+                logger.warning(
+                    "not repairing session key for event_id=%s type=%s: %d "
+                    "existing rows match; inserting new session with key=%s",
+                    event_id, type_.value, len(siblings), openf1_session_key,
+                )
+            elif len(siblings) == 1:
+                sid, old_key = siblings[0]
+                logger.warning(
+                    "session key changed for event_id=%s type=%s: repairing "
+                    "session id=%s openf1_session_key %s -> %s",
+                    event_id, type_.value, sid, old_key, openf1_session_key,
+                )
+                self.db.execute(
+                    SessionRow.__table__.update()
+                    .where(SessionRow.__table__.c.id == sid)
+                    .values(
+                        openf1_session_key=openf1_session_key,
+                        date_start=date_start,
+                    )
+                )
+                return int(sid)
         row = upsert_one(
             self.db,
             SessionRow.__table__,
@@ -325,6 +381,7 @@ class SessionHydrator:
         """Returns {driver_number → drivers.id}."""
         out: dict[int, int] = {}
         sd_rows: list[dict[str, Any]] = []
+        skipped_no_team: list[str] = []
         for _, r in drivers_df.iterrows():
             num = r.get("driver_number")
             code = r.get("name_acronym")
@@ -335,7 +392,7 @@ class SessionHydrator:
             team_id = self._upsert_team(r.get("team_name"), r.get("team_colour"))
             if team_id is None:
                 # Driver without a team — skip; session_drivers FK requires team.
-                logger.warning("driver %s has no team, skipping", code)
+                skipped_no_team.append(str(code))
                 continue
             driver_id = self._upsert_driver(str(code), str(full), team_id)
             out[num] = driver_id
@@ -345,6 +402,12 @@ class SessionHydrator:
                 "team_id": team_id,
                 "car_number": num,
             })
+        if skipped_no_team:
+            logger.warning(
+                "session_id=%s: skipped %d driver(s) with no team (kept %d): %s",
+                session_id, len(skipped_no_team), len(out),
+                ", ".join(skipped_no_team),
+            )
         if sd_rows:
             upsert_many(
                 self.db,
@@ -393,6 +456,7 @@ class SessionHydrator:
             else pd.Series(pd.NaT, index=laps_df.index)
         )
         rows: list[dict[str, Any]] = []
+        dropped_by_driver: dict[int, int] = {}
         for (_, lap), date_start in zip(laps_df.iterrows(), starts):
             drv = lap.get("driver_number")
             lap_n = lap.get("lap_number")
@@ -402,6 +466,7 @@ class SessionHydrator:
             drv = int(drv)
             driver_id = num_to_driver_id.get(drv)
             if driver_id is None:
+                dropped_by_driver[drv] = dropped_by_driver.get(drv, 0) + 1
                 continue
             lap_time_ms = (
                 int(round(float(dur) * 1000)) if not pd.isna(dur) and dur > 0 else None
@@ -423,6 +488,14 @@ class SessionHydrator:
                 "is_pit_in": False,  # OpenF1 doesn't expose this directly
                 "date_start": None if pd.isna(date_start) else date_start.to_pydatetime(),
             })
+        if dropped_by_driver:
+            logger.warning(
+                "session_id=%s: dropped %d lap(s) for %d driver number(s) with "
+                "no synced driver (kept %d): %s",
+                session_id, sum(dropped_by_driver.values()),
+                len(dropped_by_driver), len(rows),
+                ", ".join(f"#{n}={c}" for n, c in sorted(dropped_by_driver.items())),
+            )
         return upsert_many(
             self.db,
             LapTime.__table__,
@@ -594,6 +667,17 @@ class SessionHydrator:
         result.season_id = season_id
         result.event_id = event_id
 
+        # Key repair relies on (event_id, type) being a unique identity. If two
+        # OpenF1 sessions in this meeting map to the same type (e.g. both a
+        # "Sprint Shootout" and a "Sprint Qualifying" -> SQ), skip the repair.
+        type_counts: dict[SessionType, int] = {}
+        for _, srow in sessions_df.iterrows():
+            t = _to_session_type(srow.get("session_name")) or _to_session_type(
+                srow.get("session_type")
+            )
+            if t is not None:
+                type_counts[t] = type_counts.get(t, 0) + 1
+
         for _, srow in targets.iterrows():
             sk = int(srow["session_key"])
             ttype = _to_session_type(srow.get("session_name")) or _to_session_type(
@@ -608,6 +692,7 @@ class SessionHydrator:
                 type_=ttype,
                 date_start=srow.get("date_start"),
                 openf1_session_key=sk,
+                allow_key_repair=type_counts.get(ttype, 0) <= 1,
             )
             result.session_ids.append(sid)
 

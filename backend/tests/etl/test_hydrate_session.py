@@ -448,3 +448,112 @@ def test_hydrate_unknown_session_type_raises(
 ) -> None:
     with pytest.raises(ValueError, match="unknown session_type"):
         hydrate_session.run(year=2099, grand_prix="Synthetic Grand Prix", session_type="ZZZ")
+
+
+# ---------------------------------------------------------------------------
+# Session-key self-heal (DNA-3)
+# ---------------------------------------------------------------------------
+
+
+def _session_rows(engine: sa.Engine) -> list[tuple[int, int]]:
+    with engine.connect() as conn:
+        return [
+            (int(r[0]), int(r[1]))
+            for r in conn.execute(
+                sa.text("SELECT id, openf1_session_key FROM sessions ORDER BY id")
+            )
+        ]
+
+
+def test_hydrate_repairs_changed_session_key_in_place(
+    clean_db: sa.Engine, mocked_openf1: responses.RequestsMock
+) -> None:
+    hydrate_session.run(year=2099, grand_prix="Synthetic Grand Prix", session_type="R")
+    before = _session_rows(clean_db)
+    assert len(before) == 1
+    sid = before[0][0]
+    assert before[0][1] == _SESSION_KEY_RACE
+    counts_before = _row_counts(clean_db)
+
+    # The stored key goes stale: OpenF1 now returns a different one.
+    with clean_db.begin() as conn:
+        conn.execute(sa.text("UPDATE sessions SET openf1_session_key = 55555"))
+
+    hydrate_session.run(year=2099, grand_prix="Synthetic Grand Prix", session_type="R")
+
+    assert _session_rows(clean_db) == [(sid, _SESSION_KEY_RACE)]
+    assert _row_counts(clean_db) == counts_before  # children intact, no duplicate
+    with clean_db.connect() as conn:
+        orphans = conn.scalar(
+            sa.text("SELECT count(*) FROM lap_times WHERE session_id <> :s"), {"s": sid}
+        )
+    assert orphans == 0
+
+
+def _fresh_event(h: hydrate_session.SessionHydrator) -> int:
+    season = h._upsert_season(2099)
+    circuit = h._resolve_circuit_id("Synthetic Grand Prix")
+    return h._upsert_event(
+        season_id=season, circuit_id=circuit, round_n=1, name="X", start_date=None
+    )
+
+
+def test_upsert_session_does_not_repair_when_type_is_ambiguous(
+    clean_db: sa.Engine,
+) -> None:
+    from sqlalchemy.orm import Session as OrmSession
+
+    with OrmSession(clean_db) as db:
+        h = hydrate_session.SessionHydrator(db, client=object())  # type: ignore[arg-type]
+        event = _fresh_event(h)
+        first = h._upsert_session(
+            event_id=event, type_=SessionType.SQ, date_start=None, openf1_session_key=1
+        )
+        second = h._upsert_session(
+            event_id=event, type_=SessionType.SQ, date_start=None,
+            openf1_session_key=2, allow_key_repair=False,
+        )
+        assert second != first
+        # Several existing rows for (event, type) also blocks repair.
+        third = h._upsert_session(
+            event_id=event, type_=SessionType.SQ, date_start=None, openf1_session_key=3
+        )
+        assert third not in (first, second)
+        db.commit()
+    assert [k for _, k in _session_rows(clean_db)] == [1, 2, 3]
+
+
+def test_sync_logs_skipped_drivers_and_dropped_laps(
+    clean_db: sa.Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    import pandas as pd
+    from sqlalchemy.orm import Session as OrmSession
+
+    drivers = pd.DataFrame([
+        {"driver_number": 1, "name_acronym": "VER", "full_name": "Max",
+         "team_name": "Red Bull", "team_colour": "1E40AF"},
+        {"driver_number": 7, "name_acronym": "NOT", "full_name": "No Team",
+         "team_name": None, "team_colour": None},
+    ])
+    laps = pd.DataFrame([
+        {"driver_number": 1, "lap_number": 1, "lap_duration": 80.0, "is_pit_out_lap": False},
+        {"driver_number": 7, "lap_number": 1, "lap_duration": 81.0, "is_pit_out_lap": False},
+        {"driver_number": 7, "lap_number": 2, "lap_duration": 81.0, "is_pit_out_lap": False},
+    ])
+    with OrmSession(clean_db) as db:
+        h = hydrate_session.SessionHydrator(db, client=object())  # type: ignore[arg-type]
+        event = _fresh_event(h)
+        sid = h._upsert_session(
+            event_id=event, type_=SessionType.R, date_start=None, openf1_session_key=1
+        )
+        # Attach straight to the module logger: alembic's fileConfig in other
+        # tests can disable it / cut propagation, which would hide caplog.
+        lg = hydrate_session.logger
+        lg.disabled = False
+        lg.propagate = True
+        with caplog.at_level("WARNING", logger=lg.name):
+            mapping = h._sync_drivers(sid, drivers)
+            h._sync_laps(sid, laps, pd.DataFrame(), mapping)
+        db.rollback()
+    assert "skipped 1 driver(s) with no team (kept 1): NOT" in caplog.text
+    assert "dropped 2 lap(s) for 1 driver number(s)" in caplog.text
