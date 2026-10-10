@@ -52,6 +52,10 @@ _STALE_KEY_MSG = (
 )
 
 
+class NoTelemetryError(Exception):
+    """A driver has usable laps but OpenF1 supplied nothing storable."""
+
+
 @dataclass
 class FetchTelemetryResult:
     session_id: int
@@ -111,8 +115,10 @@ class TelemetryFetcher:
         Returns ``(laps_stored, rows_replaced)``. All network I/O happens before
         any write; the delete + upsert then run inside one SAVEPOINT so a
         failure leaves this driver's previous rows (and the rest of the
-        transaction) untouched. A driver with nothing to store keeps its
-        existing rows rather than being wiped.
+        transaction) untouched. A driver with no usable laps returns
+        ``(0, 0)`` (not an error). A driver with usable laps but nothing
+        storable raises ``NoTelemetryError`` before any write, so its existing
+        rows are kept and the run is not marked fetched.
         """
         driver_laps = laps_df[laps_df["driver_number"] == driver_number].copy()
         if "is_pit_out_lap" in driver_laps.columns:
@@ -128,12 +134,9 @@ class TelemetryFetcher:
             driver_number=driver_number,
         )
         if car_df.empty:
-            logger.warning(
-                "OpenF1 returned no car_data for driver_number=%d session_key=%d",
-                driver_number,
-                session_key,
+            raise NoTelemetryError(
+                f"OpenF1 returned no car_data for {len(driver_laps)} usable laps"
             )
-            return 0, 0
 
         car_df = car_df.sort_values("date").reset_index(drop=True)
 
@@ -162,7 +165,10 @@ class TelemetryFetcher:
             })
 
         if not rows:
-            return 0, 0
+            raise NoTelemetryError(
+                f"no usable lap has >=2 car_data samples "
+                f"({len(driver_laps)} usable laps, {len(car_df)} samples)"
+            )
 
         with self.db.begin_nested():
             replaced = self.db.execute(
@@ -232,6 +238,12 @@ class TelemetryFetcher:
                 result.deleted_existing += replaced
                 result.drivers_processed += 1
                 print(f"    stored {stored} laps", flush=True)
+            except NoTelemetryError as exc:
+                # Expected upstream gap (data not published yet / glitch):
+                # an error so the session is not stamped, but no traceback.
+                msg = f"driver_number={driver_number}: {exc}"
+                logger.error("etl.fetch_telemetry error: %s", msg)
+                result.errors.append(msg)
             except Exception as exc:
                 msg = f"driver_number={driver_number}: {exc}"
                 logger.exception("etl.fetch_telemetry error: %s", msg)
