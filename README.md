@@ -1064,7 +1064,8 @@ compare request arrives
         ├─ cache hit? ──────► reconstruct DataFrame from JSONB ──► respond (~50 ms)
         │
         └─ cache miss ──────► get_car_data() from OpenF1
-                              └─ write-through to car_telemetry ──► respond (~1.4 s)
+                              └─ write-through to car_telemetry (committed,
+                                 best-effort) ──► respond (~1.4 s)
                                                         ↑ next request: cache hit
 ```
 
