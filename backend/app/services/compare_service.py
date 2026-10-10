@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError, NotFoundError, UpstreamError
+from app.db import session as db_session
 from app.db.models import Circuit, Driver, LapTime, SessionDriver, Team
 from app.db.models import Session as SessionRow
 from app.db.repositories import circuits as circuits_repo
@@ -329,35 +330,28 @@ async def _fetch_fastest_lap_data(
         and not raw_car.empty
     ):
         try:
-            # Isolate the write in a SAVEPOINT: a cache write is best-effort, so a
-            # failure (e.g. an un-serializable sample slipping through) must roll
-            # back only this nested block and leave the request's transaction
-            # usable. Without the savepoint, a failed flush aborts the outer
-            # transaction and the *next* DB call in this request raises
-            # PendingRollbackError — turning a "non-fatal" cache miss into a 500.
-            async with db.begin_nested():
+            # Best-effort write in its own short-lived session that commits on
+            # its own. ``get_db`` never commits, so writing through the request
+            # session would be rolled back at request end; and committing or
+            # rolling back the request session mid-request would expire the ORM
+            # objects (Circuit, ...) callers still read afterwards. The factory
+            # is looked up at call time so tests can swap it.
+            async with db_session.AsyncSessionLocal() as cache_db:
                 await telemetry_repo.save_lap(
-                    db,
+                    cache_db,
                     session_id=session_id,
                     driver_id=driver_id,
                     lap_number=effective_lap_n,
                     lap_duration=float(fastest["lap_duration"]),
                     samples=tc.samples_to_jsonb(raw_car),
                 )
-            # ``get_db`` never commits and the SAVEPOINT above only releases into
-            # the request's outer transaction, which is rolled back when the
-            # session closes — so commit here or the cache row never persists.
-            await db.commit()
+                await cache_db.commit()
         except Exception:
             logger.warning(
                 "telemetry cache write failed for session=%s driver=%s lap=%s "
                 "(non-fatal, serving live)",
                 session_id, driver_id, effective_lap_n, exc_info=True,
             )
-            try:
-                await db.rollback()
-            except Exception:
-                logger.warning("telemetry cache rollback failed", exc_info=True)
 
     return result
 
