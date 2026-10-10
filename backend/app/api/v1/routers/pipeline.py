@@ -272,9 +272,20 @@ async def gp_schedule(year: int = Query(..., description="Season year, e.g. 2024
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 401:
+                reason = None
+                try:
+                    body = exc.response.json()
+                    if isinstance(body, dict) and body.get("detail"):
+                        reason = str(body["detail"]).strip()
+                except ValueError:
+                    pass
                 raise HTTPException(
                     status_code=503,
-                    detail="OpenF1 API returned 401 Unauthorized. The API may now require authentication.",
+                    detail=(
+                        f"OpenF1 API returned 401 Unauthorized: {reason}"
+                        if reason
+                        else "OpenF1 API returned 401 Unauthorized. The API may now require authentication."
+                    ),
                 ) from exc
             raise
         meetings = resp.json()

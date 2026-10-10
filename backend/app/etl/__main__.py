@@ -27,6 +27,7 @@ from app.etl import (
     seed_circuit_corners,
     seed_circuits,
 )
+from src.openf1 import OpenF1AuthError
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -107,6 +108,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    try:
+        return _dispatch(args, parser)
+    except OpenF1AuthError as exc:
+        # One clear line instead of a traceback: the usual cause is OpenF1
+        # locking all unauthenticated access while a live session runs.
+        print(f"error: OpenF1 refused the request (401): {exc.detail or exc}", file=sys.stderr)
+        return 1
+
+
+def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.command == "hydrate":
         result = hydrate_session.run(
             year=args.year,
