@@ -1,0 +1,208 @@
+# Telemetry ingestion & DB-cache tickets (Oct 2026)
+
+## Background
+
+Reported symptom: while downloading session data and telemetry, an error like
+"session key doesn't match" stopped data from being inserted into Postgres, so
+the app kept retrieving from OpenF1 directly (slow).
+
+Findings (three independent analyses: write-path audit, read-path audit, live
+reproduction against the dev DB):
+
+- **No code path raises a "session key mismatch" error today.** The error you
+  remember was most likely the old stale-key failure ("OpenF1 returned no laps
+  for session_key=960"), already patched by d720c7c, 70beffa, baeb6a67, a73a9ae.
+- **But the symptom is real, and silent:** the request-time write-through
+  cache in `compare_service` never commits, so every compare / sectors /
+  track-map / corner request on a session the ETL did not pre-fetch goes live
+  to OpenF1. It never gets cached, however many times it is requested. Only
+  `python -m app.etl fetch-telemetry` ever fills `car_telemetry`.
+- Secondary write-path defects make the ETL itself lossy (partial commits
+  marked as "fetched") and let a changed OpenF1 key silently duplicate a
+  session row instead of repairing it.
+- Live cache-miss calls block the asyncio event loop, so a slow OpenF1 stalls
+  even pure-DB requests.
+
+Dev DB at time of analysis: Australian GP 2026 sessions 1–5 have laps but
+**0** telemetry rows (and 2,770 laps with NULL `date_start`, hydrated before
+migration 0009). Azerbaijan Q (id 9) has 299 telemetry rows, which is correct:
+one per usable lap, at full resolution.
+
+Priorities: P0 = root cause of the reported symptom, P1 = data-loss / integrity,
+P2 = latency & correctness polish.
+
+---
+
+## DNA-1 (P0): Persist the request-time telemetry write-through cache
+
+**Problem.** `get_db` (`backend/app/db/session.py:23`) never commits.
+`_fetch_fastest_lap_data` (`backend/app/services/compare_service.py` ~L307-337)
+writes the cache row inside `db.begin_nested()`. That is only a SAVEPOINT in the
+request's auto-begun transaction, which is rolled back when the session closes.
+This has been broken since f0dbbd1 (the original version only `flush()`ed).
+`test_compare_caches_null_bearing_car_data` asserts only HTTP 200, so the bug
+went unnoticed. README §8 ("next request: cache hit") is wrong as a result.
+
+Secondary risk to verify: the write-through stores the row under OpenF1's
+fastest lap number, but the cache lookup keys on `_fastest_lap_from_db`
+(`lap_times`, `is_pit_out IS FALSE`, `lap_time_ms` order). If the two disagree,
+the row is never found again even once it is committed.
+
+**Fix.**
+- Make the write durable: after the SAVEPOINT block succeeds, commit. Do it
+  without breaking the "cache write is best-effort" contract: a failed write or
+  commit is logged, rolled back, and the live result is still served. Also
+  make sure later reads in the same request still work (`expire_on_commit=False`
+  already).
+- Store the row under the same lap number the lookup will query. Prefer the DB
+  fastest lap when `lap_times` has one.
+- Fix the stale docstrings/comments that say the DB holds no telemetry
+  (`compare_service.py` header, `analytics_service.py` header) and README §8 if
+  its description no longer matches.
+
+**Acceptance.**
+- New API test: with OpenF1 mocked/replayed, the first `/compare` on a session
+  with no `car_telemetry` rows makes OpenF1 calls and the row is visible from an
+  **independent** connection afterwards. A second identical request makes
+  **zero** OpenF1 calls. Test cleans up the rows it committed.
+- Equivalent coverage for corner-performance (it shares the helper).
+- Existing backend suite and ruff pass.
+
+**Files.** `backend/app/services/compare_service.py`,
+`backend/app/db/repositories/telemetry.py` (if needed),
+`backend/tests/api/test_v1_analytics.py`, `README.md`.
+
+---
+
+## DNA-2 (P1): Make `fetch-telemetry` failure-safe
+
+**Problem.** `backend/app/etl/fetch_telemetry.py`:
+- `_purge_existing` deletes **all** of the session's telemetry up front (~L226).
+- The per-driver loop catches every exception and continues (~L234-250).
+- `telemetry_fetched_at = NOW()` is stamped and committed unconditionally
+  (~L252-257).
+
+So a rate-limited (429), 5xx or timed-out driver leaves the old cache wiped,
+only the successful drivers stored, and the session flagged as pre-warmed.
+There is also no per-driver SAVEPOINT: one DB error inside `_process_driver`
+poisons the transaction, every later driver fails with
+`InFailedSqlTransaction`, and the final rollback throws away the drivers that
+did succeed.
+
+The stale-key check uses the boolean `session_exists()` (L209, and
+`refresh_session_key.py` ~L96), which maps a transient failure ("unknown") to
+"not found". A blip therefore gets reported as a stale key. The compare path
+already uses the tri-state `session_status()`.
+
+**Fix.**
+- Per driver: fetch first, then inside `db.begin_nested()` delete only that
+  driver's existing rows and upsert the new ones. A failed driver keeps its
+  previous cache.
+- Stamp `telemetry_fetched_at` only when every driver succeeded. Keep the
+  non-zero CLI exit on any error.
+- Use `session_status()` in `fetch_telemetry.py` and `refresh_session_key.py`:
+  only `not_found` means stale, `unknown` is a retryable upstream error.
+
+**Acceptance.** Unit/ETL tests for:
+1. One driver failing leaves other drivers stored, the failed driver's old
+   rows intact, and `telemetry_fetched_at` unchanged.
+2. A DB error for one driver doesn't roll back the others.
+3. `unknown` status is not reported as a stale key, in either module.
+
+Existing suite and ruff pass.
+
+**Files.** `backend/app/etl/fetch_telemetry.py`,
+`backend/app/etl/refresh_session_key.py`, `backend/tests/etl/*`.
+
+---
+
+## DNA-3 (P1): Hydrate repairs a changed session key instead of duplicating the session
+
+**Problem.** `sessions` is unique only on `openf1_session_key`
+(`uq_sessions_openf1_key`). There is no `(event_id, type)` constraint, and
+`_upsert_session` (`backend/app/etl/hydrate_session.py` ~L265-285) conflicts on
+the key. When OpenF1 hands back a different key for the same weekend session,
+hydrate silently INSERTs a second session row and moves laps/drivers under it.
+The stale row stays listed, 404s on compare, and can double-count in
+`refresh_driver_stats`. `refresh-session-key` exists, but hydrate itself never
+self-heals.
+
+**Fix.**
+- In `_upsert_session`: if a row with this key exists, update it (current
+  behaviour). Otherwise, if exactly one row exists for `(event_id, type)` with
+  a different key, UPDATE its `openf1_session_key` in place, log a warning, and
+  return its id. Otherwise INSERT.
+- **Before relying on `(event_id, type)` as identity, verify** how hydrate maps
+  OpenF1 sessions to `SessionType` (sprint weekends, pre-season testing). If
+  two OpenF1 sessions in one meeting can map to the same type, do not
+  self-heal in that case.
+- Log (with counts) drivers skipped for having no team in `_sync_drivers` and
+  laps dropped for unmapped drivers in `_sync_laps`, which are currently
+  silent.
+
+**Acceptance.** ETL test: hydrate, change the stored key to a different value,
+hydrate again. Result: one session row with the live key, same `id`, children
+intact, no duplicate. Existing suite (including the snapshot-seeded tests) and
+ruff pass.
+
+**Files.** `backend/app/etl/hydrate_session.py`, `backend/tests/etl/*`.
+
+---
+
+## DNA-4 (P2): Stop live OpenF1 calls from blocking the event loop
+
+**Problem.** The OpenF1 client is synchronous (`requests`, 10 s timeout, 3
+attempts, blocking `time.sleep` back-off of 2 s and 4 s). It is called directly
+inside `async def` code paths (`compare_service.py` cache-miss path,
+`corner_service.py` ~L157-163). One slow or failing OpenF1 call can stall the
+whole worker for ~36 s, including requests that are pure DB hits.
+`corner_service` also calls `client.get_laps` directly instead of
+`_fetch_laps_or_raise`, so it misses the stale-key vs transient
+disambiguation.
+
+**Fix.** Run the blocking OpenF1 calls on the request path via
+`asyncio.to_thread` (or an equivalent executor). Make `corner_service` use
+`_fetch_laps_or_raise`. Keep behaviour and error mapping otherwise unchanged.
+
+**Acceptance.** A test proving the event loop stays responsive while a mocked
+OpenF1 call blocks, and a test for corner-performance's stale-key/transient
+errors. Existing suite and ruff pass.
+
+**Files.** `backend/app/services/compare_service.py`,
+`backend/app/services/corner_service.py`, tests.
+
+---
+
+## DNA-5 (P2): Cached telemetry traces must match live traces
+
+**Problem.** The live path clips samples at `lap_end` before
+`process_car_data` (`compare_service.py` `_fetch_fastest_lap_from_openf1`).
+Stored samples include a +0.5 s buffer (both write-through and ETL), and the
+cache-hit path calls `process_car_data` **without** `lap_end`. Cached traces
+therefore include next-lap samples rescaled into `lap_duration`: roughly 0.5%
+time compression and extra distance. Once DNA-1 lands, almost every request
+becomes a cache hit, so this would affect most charts. The figure is from code
+reading; verify it numerically.
+
+**Fix.** On the cache-hit path, derive `lap_end` = `lap_times.date_start` +
+lap duration when `date_start` is available. Otherwise fall back to the first
+stored sample's timestamp + lap duration (+ a small tolerance). Pass it to
+`process_car_data`.
+
+**Acceptance.** A test feeding the same raw samples through the live path and
+the cache path produces identical (or within float tolerance) outputs.
+Existing suite and ruff pass.
+
+**Files.** `backend/app/services/compare_service.py`, tests.
+
+---
+
+## DNA-6 (Ops): Backfill the dev DB once OpenF1 is reachable
+
+OpenF1 blocks unauthenticated access to all data, including past sessions,
+while an F1 session is live (HTTP 401). Once it is open again:
+
+1. Re-hydrate 2026 Australian GP sessions so `lap_times.date_start` is filled
+   (needed by gap-to-leader and DNA-5).
+2. `python -m app.etl fetch-telemetry` for sessions 1–5.
+3. Spot-check that `/compare` on those sessions makes zero OpenF1 calls.
