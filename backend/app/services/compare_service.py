@@ -19,6 +19,7 @@ Data sources differ from Streamlit:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Literal
 
@@ -316,7 +317,10 @@ async def _fetch_fastest_lap_data(
         return None
     effective_lap_n = int(fastest["lap_number"]) if pd.notna(fastest.get("lap_number")) else None
 
-    result, raw_car, _ = _fetch_fastest_lap_from_openf1(
+    # The OpenF1 client is blocking (requests + sleep back-off): run it in a
+    # worker thread so the event loop keeps serving other requests.
+    result, raw_car, _ = await asyncio.to_thread(
+        _fetch_fastest_lap_from_openf1,
         client=client, session_key=session_key,
         driver_number=driver_number, laps_df=laps_df,
         lap_number=lap_n,
@@ -415,7 +419,8 @@ async def build_compare_payload(
 
     # Phase 2: any cache miss — fetch laps once from OpenF1 and retry.
     if data_a is None or data_b is None:
-        laps_df = _fetch_laps_or_raise(
+        laps_df = await asyncio.to_thread(
+            _fetch_laps_or_raise,
             client, session_key=session_key, session_id=session_id
         )
         if data_a is None:
@@ -549,7 +554,8 @@ async def build_sector_times_payload(
         driver_number=car_b, laps_df=None,
     )
     if data_a is None or data_b is None:
-        laps_df = _fetch_laps_or_raise(
+        laps_df = await asyncio.to_thread(
+            _fetch_laps_or_raise,
             client, session_key=session_key, session_id=session_id
         )
         if data_a is None:
@@ -644,7 +650,8 @@ async def build_track_map_payload(
         driver_number=car_b, laps_df=None,
     )
     if data_a is None or data_b is None:
-        laps_df = _fetch_laps_or_raise(
+        laps_df = await asyncio.to_thread(
+            _fetch_laps_or_raise,
             client, session_key=session_key, session_id=session_id
         )
         if data_a is None:

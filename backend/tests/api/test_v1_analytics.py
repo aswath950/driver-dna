@@ -875,3 +875,119 @@ def test_failed_cache_write_does_not_break_request_that_reads_circuit(
     assert r.status_code == 200, r.text
     assert len(r.json()["driver_a"]["trace"]) == N_POINTS
     assert _cached_telemetry_laps(sid) == []
+
+
+# ---------------------------------------------------------------------------
+# Live OpenF1 calls must not block the event loop (DNA-4)
+# ---------------------------------------------------------------------------
+
+
+def test_slow_openf1_call_does_not_block_event_loop(
+    client: TestClient, cached_compare_session: tuple[int, int, int]
+) -> None:
+    """The OpenF1 client blocks (requests + sleep back-off). While a compare
+    request sits in a slow OpenF1 call, an unrelated cheap request on the same
+    ASGI app must still be answered promptly."""
+    import asyncio
+    import time
+
+    import httpx
+
+    from app.main import app
+
+    sid, drv_a, drv_b = cached_compare_session
+    url = f"/api/v1/sessions/{sid}/compare?driver_a={drv_a}&driver_b={drv_b}&channel=Speed"
+    laps_payload = _make_laps_payload(_CAR_A) + _make_laps_payload(_CAR_B)
+    delay = 0.5
+
+    def _slow_laps(_request: object) -> tuple[int, dict, str]:
+        time.sleep(delay)  # blocking, like a slow upstream
+        return 200, {}, json.dumps(laps_payload)
+
+    async def _scenario() -> tuple[float, float, int]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            t0 = time.perf_counter()
+            health_elapsed = 0.0
+
+            async def _health() -> None:
+                nonlocal health_elapsed
+                await asyncio.sleep(0.1)  # let the compare request reach OpenF1
+                r = await ac.get("/healthz")
+                health_elapsed = time.perf_counter() - t0
+                assert r.status_code == 200
+
+            compare_resp, _ = await asyncio.gather(ac.get(url), _health())
+            return health_elapsed, time.perf_counter() - t0, compare_resp.status_code
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.GET, f"{OPENF1}/sessions", json=_SESSIONS_PAYLOAD)
+        rsps.add_callback(responses.GET, f"{OPENF1}/laps", callback=_slow_laps)
+        rsps.add(responses.GET, f"{OPENF1}/car_data", json=_make_car_data(_CAR_A))
+        rsps.add(responses.GET, f"{OPENF1}/car_data", json=_make_car_data(_CAR_B))
+        health_elapsed, total_elapsed, status = asyncio.run(_scenario())
+
+    assert status == 200
+    assert total_elapsed >= delay  # the slow call really was in the request path
+    # Blocked loop => healthz would only answer after the sleep (>= 0.5 s).
+    assert health_elapsed < delay * 0.8, health_elapsed
+
+
+@pytest.mark.parametrize(
+    ("status", "expected", "forbidden"),
+    [
+        ("not_found", "stale key", None),
+        ("unknown", "transient upstream failure", "stale key"),
+    ],
+)
+def test_corner_performance_empty_laps_distinguishes_stale_key_from_transient(
+    client: TestClient,
+    cached_compare_session: tuple[int, int, int],
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    expected: str,
+    forbidden: str | None,
+) -> None:
+    import pandas as pd
+
+    from app.services import corner_service
+
+    sid, drv_a, drv_b = cached_compare_session
+    eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
+    with eng.begin() as conn:
+        team_a = conn.scalar(sa.text(
+            "SELECT team_id FROM session_drivers WHERE session_id=:s AND driver_id=:d"
+        ), {"s": sid, "d": drv_a})
+        team_b = conn.scalar(sa.text(
+            "INSERT INTO teams (name) VALUES ('Compare Test Team B') "
+            "ON CONFLICT (name) DO UPDATE SET name=EXCLUDED.name RETURNING id"
+        ))
+        conn.execute(sa.text(
+            "UPDATE session_drivers SET team_id=:t WHERE session_id=:s AND driver_id=:d"
+        ), {"t": team_b, "s": sid, "d": drv_b})
+
+    class _FakeClient:
+        def __init__(self, *_a: object, **_k: object) -> None: ...
+
+        def get_laps(self, _session_key: int) -> pd.DataFrame:
+            return pd.DataFrame()
+
+        def session_status(self, _session_key: int) -> str:
+            return status
+
+    monkeypatch.setattr(corner_service, "OpenF1Client", _FakeClient)
+    try:
+        r = client.get(
+            f"/api/v1/sessions/{sid}/corner-performance?team_a={team_a}&team_b={team_b}"
+        )
+    finally:
+        with eng.begin() as conn:
+            conn.execute(sa.text(
+                "UPDATE session_drivers SET team_id=:t WHERE session_id=:s AND driver_id=:d"
+            ), {"t": team_a, "s": sid, "d": drv_b})
+            conn.execute(sa.text("DELETE FROM teams WHERE id=:t"), {"t": team_b})
+        eng.dispose()
+    assert r.status_code == 503, r.text
+    assert expected in r.text
+    if forbidden:
+        assert forbidden not in r.text
