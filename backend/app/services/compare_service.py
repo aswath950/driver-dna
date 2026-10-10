@@ -20,6 +20,7 @@ Data sources differ from Streamlit:
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Literal
 
 import pandas as pd
@@ -241,11 +242,13 @@ def _fetch_fastest_lap_from_openf1(
 
 async def _fastest_lap_from_db(
     db: AsyncSession, session_id: int, driver_id: int
-) -> tuple[int, float] | None:
-    """Return (lap_number, lap_duration_sec) of the fastest non-pit-out lap
-    stored in the ``lap_times`` table, or None if not available."""
+) -> tuple[int, float, datetime | None] | None:
+    """Return (lap_number, lap_duration_sec, date_start) of the fastest
+    non-pit-out lap stored in the ``lap_times`` table, or None if not available.
+
+    ``date_start`` is NULL for sessions hydrated before migration 0009."""
     stmt = (
-        select(LapTime.lap_number, LapTime.lap_time_ms)
+        select(LapTime.lap_number, LapTime.lap_time_ms, LapTime.date_start)
         .where(
             LapTime.session_id == session_id,
             LapTime.driver_id == driver_id,
@@ -258,7 +261,33 @@ async def _fastest_lap_from_db(
     row = (await db.execute(stmt)).first()
     if row is None:
         return None
-    return int(row.lap_number), row.lap_time_ms / 1000.0
+    return int(row.lap_number), row.lap_time_ms / 1000.0, row.date_start
+
+
+def _cached_lap_end(
+    car_df: pd.DataFrame, lap_duration: float, date_start: datetime | None
+) -> pd.Timestamp | None:
+    """Where to clip a cached lap's samples, mirroring the live path.
+
+    Stored samples carry the +0.5 s fetch buffer (write-through and ETL), so the
+    live path's ``lap_end = date_start + lap_duration`` clip must be reapplied or
+    next-lap samples get rescaled into the lap. Without ``date_start`` (sessions
+    hydrated before migration 0009) fall back to the first stored sample +
+    lap_duration, with no extra tolerance. Checked on Miami 2026 Q fastest laps:
+    the first sample trails the true start by 0.15-0.6 s, so this clips at or
+    after the true end, i.e. never worse than not clipping and exact when the
+    first sample is near the start; a tolerance would only keep more next-lap
+    samples. ``None`` (no clipping) if the lap is unusable.
+    """
+    if lap_duration <= 0 or car_df.empty:
+        return None
+    if date_start is not None:
+        start = pd.Timestamp(date_start)
+        if start.tzinfo is None:
+            start = start.tz_localize("UTC")
+    else:
+        start = car_df["date"].min()
+    return start + pd.Timedelta(seconds=lap_duration)
 
 
 async def _fetch_fastest_lap_data(
@@ -283,6 +312,7 @@ async def _fetch_fastest_lap_data(
     db_lap = await _fastest_lap_from_db(db, session_id, driver_id)
     lap_n: int | None = db_lap[0] if db_lap else None
     cached_lap_duration: float | None = db_lap[1] if db_lap else None
+    lap_date_start: datetime | None = db_lap[2] if db_lap else None
 
     # 2. Cache hit — reconstruct DataFrame from stored JSONB samples.
     if lap_n is not None:
@@ -298,9 +328,11 @@ async def _fetch_fastest_lap_data(
                 "n_gear": s["n_gear"],
                 "drs": s["drs"],
             })
+            lap_duration = cached.lap_duration or cached_lap_duration or 0.0
             return tc.process_car_data(
                 car_df,
-                lap_duration=cached.lap_duration or cached_lap_duration or 0.0,
+                lap_duration=lap_duration,
+                lap_end=_cached_lap_end(car_df, lap_duration, lap_date_start),
                 lap_number=lap_n,
             )
 
