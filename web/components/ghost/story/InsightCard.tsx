@@ -1,5 +1,5 @@
 import type { GhostDriver, GhostMoment } from "@/lib/ghost/types";
-import { gapText, momentLabel } from "@/lib/ghost/story";
+import { gapText, momentLabel, noMomentsText } from "@/lib/ghost/story";
 import { EYEBROW, PRIMARY_BTN, SECONDARY_BTN } from "./buttons";
 
 interface Props {
@@ -7,6 +7,8 @@ interface Props {
   index: number;
   a: GhostDriver;
   b: GhostDriver;
+  /** The circuit has a corner map; without one no moments can be detected. */
+  hasCornerMap: boolean;
   /** Replay is paused on this moment (auto-pause). */
   paused: boolean;
   onContinue: () => void;
@@ -15,12 +17,12 @@ interface Props {
 
 const CARD = "border-2 border-[var(--f1-red)] bg-[#1a1a1a] p-4 shadow-[4px_4px_0_var(--f1-red)]";
 
-export function InsightCard({ moment, index, a, b, paused, onContinue, onReplay }: Props) {
+export function InsightCard({ moment, index, a, b, hasCornerMap, paused, onContinue, onReplay }: Props) {
   if (!moment) {
     return (
       <section aria-label="Moment insight" aria-live="polite" className={CARD}>
         <p className="text-base font-bold leading-snug">
-          No decisive moments — these laps are within a few hundredths of a second everywhere
+          {noMomentsText(hasCornerMap)}
         </p>
       </section>
     );

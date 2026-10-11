@@ -176,3 +176,10 @@ export function momentLabel(index: number): string {
 export function momentCount(n: number): string {
   return n === 1 ? "1 key moment" : `${n} key moments`;
 }
+
+/** Empty-state copy for the insight card; the no-corner-map case exists because some circuits (the Madring, Kuala Lumpur in 2026) have no published corner map, so no moments can be detected. */
+export function noMomentsText(hasCornerMap: boolean): string {
+  return hasCornerMap
+    ? "No decisive moments — these laps are within a few hundredths of a second everywhere"
+    : "No key moments — they're measured corner by corner, and this circuit has no corner map yet";
+}
