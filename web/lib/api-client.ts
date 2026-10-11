@@ -8,6 +8,7 @@
 
 import { env } from "./env";
 import type { components } from "./api-types";
+import type { GhostLapPayload } from "./ghost/types";
 
 // ── Shared types re-exported for client components ─────────────────────────
 export type StyleAnalystResponse = components["schemas"]["StyleAnalystResponse"];
@@ -183,6 +184,12 @@ export const apiClient = {
   trackMap: (sessionId: number, driverA: number, driverB: number) =>
     clientFetch<TrackMapPayload>(
       `/api/v1/sessions/${sessionId}/compare/track-map?driver_a=${driverA}&driver_b=${driverB}`,
+    ),
+
+  ghostLap: (sessionId: number, driverA: number, driverB: number, signal?: AbortSignal) =>
+    clientFetch<GhostLapPayload>(
+      `/api/v1/sessions/${sessionId}/ghost-lap?driver_a=${driverA}&driver_b=${driverB}`,
+      signal ? { signal } : undefined,
     ),
 
   telemetryStatus: (sessionId: number) =>
