@@ -108,6 +108,8 @@ export interface GhostLapPayload {
   circuit_name: string;
   n_points: number;
   lap_length_m: number | null;
+  /** Where the Story's corners came from: the official map, speed detection, or nowhere. */
+  corner_source: "official" | "detected" | "none";
   /** Lap fractions where S2 and S3 start. */
   sector_fractions: [number, number];
   driver_a: GhostDriver;

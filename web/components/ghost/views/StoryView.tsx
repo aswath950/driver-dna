@@ -5,6 +5,7 @@ import { blendBox, zoomBox } from "@/lib/ghost/geometry";
 import { replayDuration, replayState, decidedMiniSectors } from "@/lib/ghost/replay";
 import {
   activeMomentIndex,
+  cornerSourceNote,
   gainerColor,
   gapStripGeometry,
   insightIndex,
@@ -31,6 +32,7 @@ const CHIP = "border border-white/20 bg-[rgba(17,17,17,0.94)]";
 
 export function StoryView({ payload, sessionLabel }: GhostViewProps) {
   const { driver_a: a, driver_b: b, moments } = payload;
+  const cornerNote = cornerSourceNote(payload.corner_source);
   const duration = replayDuration(payload);
   const scrubEnd = duration + 1;
   const [autoPause, setAutoPause] = useState(true);
@@ -102,6 +104,7 @@ export function StoryView({ payload, sessionLabel }: GhostViewProps) {
         <p className="m-0 text-sm text-white/70">
           {sessionLabel} · {momentCount(moments.length)}
         </p>
+        {cornerNote && <p className="m-0 text-xs text-white/50">{cornerNote}</p>}
       </header>
 
       <div className="flex flex-wrap gap-5">
@@ -150,7 +153,7 @@ export function StoryView({ payload, sessionLabel }: GhostViewProps) {
               index={ins}
               a={a}
               b={b}
-              hasCornerMap={payload.track.corners.length > 0}
+              hasCornerMap={payload.corner_source !== "none"}
               paused={pausedAt >= 0}
               onContinue={clock.play}
               onReplay={() => goTo(ins)}

@@ -25,6 +25,12 @@ Algorithm:
    until ``max_moments`` is reached.
 6. Moments are sorted by start fraction and truncated to ``max_moments``.
 
+Label modes: ``corner_labels="turns"`` (default) names corners by their
+official number ("Turn 4", "Turns 4-6"). ``"distance"`` is for circuits with
+only speed-detected corners, which have no official numbers: zones and
+comebacks are named by lap distance in km ("Corner at 1.2 km", "1.2 km to the
+line") and the opening reads "Line to the first corner". Nothing says "Turn".
+
 Moments overlap when ``f0 < other.end and other.start < f1``; touching at an
 endpoint does not count.
 """
@@ -32,7 +38,7 @@ endpoint does not count.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -58,6 +64,7 @@ def detect_moments(
     name_a: str,
     name_b: str,
     max_moments: int = 4,
+    corner_labels: Literal["turns", "distance"] = "turns",
 ) -> list[dict[str, Any]]:
     """Return up to ``max_moments`` GhostMoment dicts in chronological order."""
     ta = np.asarray(t_a, dtype=float)
@@ -103,6 +110,15 @@ def detect_moments(
             return f"Turn {labels[0]}"
         return f"Turns {labels[0]}{_EN_DASH}{labels[-1]}"
 
+    by_distance = corner_labels == "distance"
+
+    def km_span(grp: list[dict[str, Any]]) -> tuple[str, bool]:
+        first = f"{grp[0]['m'] / 1000:.1f}"
+        last = f"{grp[-1]['m'] / 1000:.1f}"
+        if first == last:
+            return first, False
+        return f"{first}{_EN_DASH}{last}", True
+
     groups: list[list[dict[str, Any]]] = []
     for c in cs:
         if groups and c["m"] - groups[-1][-1]["m"] < _GROUP_DISTANCE_M:
@@ -114,11 +130,19 @@ def detect_moments(
     for grp in groups:
         f0 = max(0.0, (grp[0]["m"] - _ZONE_LEAD_M) / length)
         f1 = min(1.0, (grp[-1]["m"] + _ZONE_TRAIL_M) / length)
+        # "label" titles the moment; "phrase" goes inside its headline.
+        if by_distance:
+            span, several = km_span(grp)
+            noun = "corners" if several else "corner"
+            label, phrase = f"{noun.capitalize()} at {span} km", f"the {noun} at {span} km"
+        else:
+            label = phrase = span_label([c["label"] for c in grp])
         zones.append(
             {
                 "f0": f0,
                 "f1": f1,
-                "label": span_label([c["label"] for c in grp]),
+                "label": label,
+                "phrase": phrase,
                 "change": interp(gap, f1) - interp(gap, f0),
             }
         )
@@ -176,11 +200,17 @@ def detect_moments(
         if abs(v) > _OPENING_MIN_GAP_S:
             leader = "b" if v < 0 else "a"
             label = cs[0]["label"]
+            if by_distance:
+                open_title = "Line to the first corner"
+                open_headline = f"{names[leader]} leads by {abs(v):.2f}s into the first corner"
+            else:
+                open_title = f"Line to Turn {label}"
+                open_headline = f"{names[leader]} leads by {abs(v):.2f}s into Turn {label}"
             chosen.append(
                 record(
                     "opening",
-                    f"Line to Turn {label}",
-                    f"{names[leader]} leads by {abs(v):.2f}s into Turn {label}",
+                    open_title,
+                    open_headline,
                     leader,
                     abs(v),
                     "Speed at the line",
@@ -209,7 +239,7 @@ def detect_moments(
         return record(
             "gain",
             z["label"],
-            f"{names[gainer]} gains {abs(z['change']):.2f}s through {z['label']}",
+            f"{names[gainer]} gains {abs(z['change']):.2f}s through {z['phrase']}",
             gainer,
             abs(z["change"]),
             "Minimum speed",
@@ -238,7 +268,10 @@ def detect_moments(
         and not overlaps(f_peak, 1.0)
     ):
         trailer = "b" if gap[jm] > 0 else "a"
-        lbl = corner_label(f_peak, 1.0, "the final sector")
+        if by_distance:
+            lbl = f"{f_peak * length / 1000:.1f} km"
+        else:
+            lbl = corner_label(f_peak, 1.0, "the final sector")
         chosen.append(
             record(
                 "comeback",

@@ -40,7 +40,9 @@ def _circle_xy(n: int = 120) -> tuple[list[float], list[float]]:
     return xs, ys
 
 
-def _seed(client: TestClient, *, with_outline: bool) -> tuple[int, int, int]:
+def _seed(
+    client: TestClient, *, with_outline: bool, official: bool = True
+) -> tuple[int, int, int]:
     eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
     xs, ys = _circle_xy()
     corners = [
@@ -52,7 +54,7 @@ def _seed(client: TestClient, *, with_outline: bool) -> tuple[int, int, int]:
     with eng.begin() as conn:
         circuit_id = conn.scalar(sa.text(
             "INSERT INTO circuits (name, length_km, sector_fractions, x, y, corners) "
-            "VALUES (:n, 5.0, CAST('[0.35, 0.72]' AS JSONB), "
+            "VALUES (:n, CAST(:len AS NUMERIC), CAST('[0.35, 0.72]' AS JSONB), "
             "        CAST(:x AS JSONB), CAST(:y AS JSONB), CAST(:c AS JSONB)) "
             "ON CONFLICT (name) DO UPDATE SET length_km = EXCLUDED.length_km, "
             "  sector_fractions = EXCLUDED.sector_fractions, x = EXCLUDED.x, "
@@ -62,7 +64,8 @@ def _seed(client: TestClient, *, with_outline: bool) -> tuple[int, int, int]:
             "n": _CIRCUIT,
             "x": json.dumps(xs) if with_outline else "null",
             "y": json.dumps(ys) if with_outline else "null",
-            "c": json.dumps(corners),
+            "c": json.dumps(corners) if official else "null",
+            "len": "5.0" if official else None,
         })
         season_id = conn.scalar(sa.text(
             "INSERT INTO seasons (year) VALUES (2096) "
@@ -124,6 +127,15 @@ def ghost_session(client: TestClient) -> Iterator[tuple[int, int, int]]:
 
 
 @pytest.fixture()
+def ghost_session_no_corner_map(client: TestClient) -> Iterator[tuple[int, int, int]]:
+    ids = _seed(client, with_outline=True, official=False)
+    try:
+        yield ids
+    finally:
+        _cleanup(ids[0])
+
+
+@pytest.fixture()
 def ghost_session_no_outline(client: TestClient) -> Iterator[tuple[int, int, int]]:
     ids = _seed(client, with_outline=False)
     try:
@@ -164,6 +176,7 @@ def test_ghost_lap_happy(client: TestClient, ghost_session: tuple[int, int, int]
     assert body["circuit_name"] == _CIRCUIT
     assert body["n_points"] == N_POINTS == 400
     assert body["lap_length_m"] == pytest.approx(5000.0)
+    assert body["corner_source"] == "official"
     assert body["sector_fractions"] == [0.35, 0.72]
 
     a, b = body["driver_a"], body["driver_b"]
@@ -287,6 +300,70 @@ def test_ghost_lap_gap_is_sector_anchored(
     gap_at_s1 = float(np.interp(frac, grid, body["gap"]))
     assert gap_at_s1 == pytest.approx(s1_b - s1_a, abs=5e-3)
     assert body["gap"][-1] == pytest.approx(_LAP_B - 78.0, abs=2e-3)
+
+
+def _cache_dipping_laps(conn, sid: int, drv_a: int, drv_b: int) -> None:
+    """Serve both laps from the telemetry cache, with speed dips at known times."""
+    conn.execute(sa.text(
+        "INSERT INTO lap_times (session_id, driver_id, lap_number, lap_time_ms, "
+        "sector1_ms, sector2_ms, sector3_ms, is_pit_out, is_pit_in) "
+        "VALUES (:s, :d, 3, 77000, 26600, 28600, 21800, false, false)"
+    ), {"s": sid, "d": drv_b})
+    start = datetime(2099, 4, 1, 15, 3, tzinfo=UTC)
+    n = 800
+    t = np.arange(n) / 10.0
+    for did, car, lap in ((drv_a, _CAR_A, 78.0), (drv_b, _CAR_B, _LAP_B)):
+        speed = np.full(n, 280.0 + (car % 3) * 5)
+        for centre in (12.0, 30.0, 47.0, 63.0):
+            speed -= 150.0 * np.exp(-((t - centre * lap / 78.0) ** 2) / (2 * 1.2**2))
+        samples = {
+            "dates": [(start + timedelta(milliseconds=100 * i)).isoformat() for i in range(n)],
+            "speed": [float(v) for v in speed],
+            "throttle": [100.0] * n,
+            "brake": [0.0] * n,
+            "rpm": [12000.0] * n,
+            "n_gear": [7.0] * n,
+            "drs": [0.0] * n,
+        }
+        conn.execute(sa.text(
+            "INSERT INTO car_telemetry (session_id, driver_id, lap_number, lap_duration, samples) "
+            "VALUES (:s, :d, 3, :t, CAST(:j AS JSONB))"
+        ), {"s": sid, "d": did, "j": json.dumps(samples), "t": lap})
+
+
+def test_ghost_lap_without_corner_map_uses_detected_corners(
+    client: TestClient, ghost_session_no_corner_map: tuple[int, int, int]
+) -> None:
+    sid, drv_a, drv_b = ghost_session_no_corner_map
+    eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
+    with eng.begin() as conn:
+        _cache_dipping_laps(conn, sid, drv_a, drv_b)
+    r = _get_ghost(client, sid, drv_a, drv_b)
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    xs, ys = _circle_xy()
+    expected = round(float(np.hypot(np.diff(xs), np.diff(ys)).sum()) / 10.0, 1)
+    assert body["corner_source"] == "detected"
+    assert body["lap_length_m"] == pytest.approx(expected)
+    assert body["track"]["corners"] == []
+    assert body["moments"], "four speed dips and a 1 s pace gap should give moments"
+    for m in body["moments"]:
+        assert "Turn" not in m["title"] and "Turn" not in m["headline"]
+    assert any(" km" in m["title"] or m["title"] == "Line to the first corner" for m in body["moments"])
+
+
+def test_ghost_lap_flat_speed_without_corner_map_is_none(
+    client: TestClient, ghost_session_no_corner_map: tuple[int, int, int]
+) -> None:
+    sid, drv_a, drv_b = ghost_session_no_corner_map
+    r = _get_ghost(client, sid, drv_a, drv_b)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["corner_source"] == "none"
+    assert body["track"]["corners"] == []
+    assert body["moments"] == []
+    assert body["lap_length_m"] is not None
 
 
 def test_ghost_lap_same_driver_is_400(
