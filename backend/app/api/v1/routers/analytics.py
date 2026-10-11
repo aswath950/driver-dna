@@ -9,6 +9,7 @@ Routes under ``/api/v1/sessions/{session_id}/``:
 - compare                 (Speed / Throttle / Brake / RPM / nGear / DRS / TimeDelta / SpeedTimeDelta)
 - compare/sectors         (SectorTimes — DB-backed)
 - compare/track-map       (x/y position — OpenF1-backed)
+- ghost-lap               (two time-aligned fastest laps + normalised track geometry)
 - sector-times            (legacy alias kept for backwards compat)
 """
 
@@ -25,6 +26,7 @@ from app.api.v1.schemas.analytics import (
     CornerPerformancePayload,
     DegradationRow,
     GapRow,
+    GhostLapPayload,
     RollingPaceRow,
     SectorDriverSplits,
     SectorTimesPayload,
@@ -36,7 +38,7 @@ from app.core.errors import ErrorEnvelope, NotFoundError, UpstreamError
 from app.db.models import Driver, SessionDriver
 from app.db.repositories import laps as laps_repo
 from app.db.repositories import sessions as sessions_repo
-from app.services import analytics_service, compare_service, corner_service
+from app.services import analytics_service, compare_service, corner_service, ghost_service
 from src.openf1 import OpenF1AuthError
 
 router = APIRouter(tags=["analytics"])
@@ -214,6 +216,35 @@ async def compare_track_map(
     except OpenF1AuthError as exc:
         raise UpstreamError(str(exc) or _OPENF1_401_MSG) from exc
     return TrackMapPayload.model_validate(payload)
+
+
+# ---------------------------------------------------------------------------
+# Ghost lap replay — two time-aligned fastest laps + track geometry
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/sessions/{session_id}/ghost-lap",
+    response_model=GhostLapPayload,
+    responses={**_NOT_FOUND, **_NOT_READY, 400: {"model": ErrorEnvelope}},
+    summary="Two drivers' fastest laps on a shared lap-fraction grid, with track geometry, for the ghost replay.",
+)
+async def ghost_lap(
+    session_id: int,
+    db: DB,
+    driver_a: int = Query(..., description="Driver A internal id."),
+    driver_b: int = Query(..., description="Driver B internal id."),
+) -> GhostLapPayload:
+    try:
+        payload = await ghost_service.build_ghost_lap_payload(
+            db,
+            session_id=session_id,
+            driver_a_id=driver_a,
+            driver_b_id=driver_b,
+        )
+    except OpenF1AuthError as exc:
+        raise UpstreamError(str(exc) or _OPENF1_401_MSG) from exc
+    return GhostLapPayload.model_validate(payload)
 
 
 # ---------------------------------------------------------------------------
