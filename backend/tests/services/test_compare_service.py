@@ -104,6 +104,7 @@ def test_empty_laps_valid_key_reports_no_laps() -> None:
 
 _LAP_START = datetime(2026, 3, 8, 5, 3, 0, tzinfo=UTC)
 _LAP_DURATION = 10.0
+_SECTORS = (3.0, 3.5, 3.5)
 
 
 def _raw_with_buffer() -> pd.DataFrame:
@@ -126,23 +127,60 @@ def _raw_with_buffer() -> pd.DataFrame:
     })
 
 
-@pytest.mark.parametrize("date_start", [_LAP_START, None], ids=["date_start", "date_start_null"])
-async def test_cache_hit_trace_matches_live_trace(date_start: datetime | None) -> None:
+def _laps(date_start: datetime | None) -> pd.DataFrame:
+    """One driver's laps, as OpenF1's /laps and ``_driver_laps_from_db`` give them."""
+    return pd.DataFrame({
+        "driver_number": [1, 1],
+        "lap_number": [6, 7],
+        "lap_duration": [12.0, _LAP_DURATION],
+        "date_start": [None, date_start],
+        "is_pit_out_lap": [True, False],
+        "duration_sector_1": [4.0, _SECTORS[0]],
+        "duration_sector_2": [4.0, _SECTORS[1]],
+        "duration_sector_3": [4.0, _SECTORS[2]],
+    })
+
+
+def _live_inputs() -> compare_service._LapInputs:
+    client = MagicMock()
+    client.get_car_data.return_value = _raw_with_buffer()
+    inputs = compare_service._fetch_fastest_lap_from_openf1(
+        client=client, session_key=1, driver_number=1, laps_df=_laps(_LAP_START),
+    )
+    assert inputs is not None
+    window = client.get_car_data.call_args.kwargs
+    assert (window["date_gte"], window["date_lte"]) == (
+        "2026-03-08T05:03:00+00:00", "2026-03-08T05:03:10.500000+00:00",
+    )
+    return inputs
+
+
+def test_fetch_from_openf1_returns_lap_timing() -> None:
+    inputs = _live_inputs()
+    assert (inputs.lap_number, inputs.lap_duration) == (7, _LAP_DURATION)
+    assert inputs.lap_start == pd.Timestamp(_LAP_START)
+    assert inputs.sector_times == _SECTORS
+
+
+@pytest.mark.parametrize(
+    "date_start",
+    [_LAP_START, _LAP_START.replace(tzinfo=None), None],
+    ids=["date_start", "naive_date_start_is_utc", "date_start_null"],
+)
+async def test_cache_hit_matches_live_fetch(date_start: datetime | None) -> None:
+    """Served from car_telemetry, a lap is processed exactly as when fetched
+    live. Without a stored date_start the first sample stands in for the
+    lap start; here it is on the line, so even that matches."""
     from app.services import telemetry_compute as tc
 
-    raw = _raw_with_buffer()
-    live = tc.process_car_data(
-        raw,
-        lap_duration=_LAP_DURATION,
-        lap_end=pd.Timestamp(_LAP_START) + pd.Timedelta(seconds=_LAP_DURATION),
-        lap_number=7,
-    )
+    live = tc.process_car_data(**_live_inputs().process_kwargs())
     assert live is not None
 
+    raw = _raw_with_buffer()
     cached = SimpleNamespace(samples=tc.samples_to_jsonb(raw), lap_duration=_LAP_DURATION)
-    db_lap = (7, _LAP_DURATION, date_start)
+    db_laps = _laps(date_start).drop(columns="driver_number")
     with (
-        patch.object(compare_service, "_fastest_lap_from_db", AsyncMock(return_value=db_lap)),
+        patch.object(compare_service, "_driver_laps_from_db", AsyncMock(return_value=db_laps)),
         patch.object(compare_service.telemetry_repo, "get_lap", AsyncMock(return_value=cached)),
     ):
         hit = await compare_service._fetch_fastest_lap_data(
@@ -157,17 +195,72 @@ async def test_cache_hit_trace_matches_live_trace(date_start: datetime | None) -
     assert hit["lap_number"] == 7
 
 
-async def test_fastest_lap_from_db_returns_date_start() -> None:
-    row = SimpleNamespace(lap_number=3, lap_time_ms=88183, date_start=_LAP_START)
+async def test_driver_laps_from_db_uses_openf1_columns() -> None:
+    rows = [
+        SimpleNamespace(
+            lap_number=3, lap_time_ms=88183, date_start=_LAP_START, is_pit_out=False,
+            sector1_ms=28001, sector2_ms=30100, sector3_ms=30082,
+        ),
+        SimpleNamespace(  # hydrated before sector times were stored
+            lap_number=4, lap_time_ms=89000, date_start=None, is_pit_out=None,
+            sector1_ms=None, sector2_ms=None, sector3_ms=None,
+        ),
+    ]
     result = MagicMock()
-    result.first.return_value = row
+    result.all.return_value = rows
     db = MagicMock()
     db.execute = AsyncMock(return_value=result)
-    assert await compare_service._fastest_lap_from_db(db, 1, 1) == (3, 88.183, _LAP_START)
+
+    laps = await compare_service._driver_laps_from_db(db, 1, 1)
+
+    assert laps["lap_number"].tolist() == [3, 4]
+    assert laps["lap_duration"].tolist() == [88.183, 89.0]
+    assert laps["is_pit_out_lap"].tolist() == [False, False]
+    assert compare_service._pick_fastest(laps)["lap_number"] == 3
+    assert compare_service._sector_times(laps.iloc[0]) == (28.001, 30.1, 30.082)
+    assert compare_service._sector_times(laps.iloc[1]) is None
+    assert compare_service._lap_start(laps, laps.iloc[0]) == pd.Timestamp(_LAP_START)
 
 
-def test_cached_lap_end_naive_date_start_is_treated_as_utc() -> None:
-    raw = _raw_with_buffer()
-    naive = _LAP_START.replace(tzinfo=None)
-    end = compare_service._cached_lap_end(raw, _LAP_DURATION, naive)
-    assert end == pd.Timestamp(_LAP_START) + pd.Timedelta(seconds=_LAP_DURATION)
+async def test_comparable_laps_anchor_all_or_none() -> None:
+    """One cached lap without sector times: neither lap is anchored, so both
+    stay on the same (integrated) distance scale."""
+    from app.services import telemetry_compute as tc
+
+    def inputs(sector_times: tuple[float, float, float] | None) -> compare_service._LapInputs:
+        return compare_service._LapInputs(
+            car=_raw_with_buffer(), lap_duration=_LAP_DURATION, lap_number=7,
+            lap_start=pd.Timestamp(_LAP_START), sector_times=sector_times,
+        )
+
+    async def run(second: tuple[float, float, float] | None) -> list[dict]:
+        fetched = AsyncMock(side_effect=[inputs(_SECTORS), inputs(second)])
+        with (
+            patch.object(compare_service, "OpenF1Client"),
+            patch.object(compare_service, "_fetch_fastest_lap_inputs", fetched),
+        ):
+            return await compare_service._fetch_comparable_laps(
+                MagicMock(), session_id=1, session_key=1, drivers=[(1, 1), (2, 2)],
+                sector_fractions=[0.39, 0.83],
+            )
+
+    anchored = await run(_SECTORS)
+    assert [lap["sector_anchored"] for lap in anchored] == [True, True]
+    mixed = await run(None)
+    assert [lap["sector_anchored"] for lap in mixed] == [False, False]
+    unanchored = tc.process_car_data(**inputs(None).process_kwargs())
+    np.testing.assert_allclose(mixed[0]["cumtime"], unanchored["cumtime"], atol=1e-12)
+
+
+async def test_comparable_laps_raise_without_telemetry() -> None:
+    fetched = AsyncMock(return_value=None)
+    with (
+        patch.object(compare_service, "OpenF1Client"),
+        patch.object(compare_service, "_fetch_fastest_lap_inputs", fetched),
+        patch.object(compare_service, "_fetch_laps_or_raise", return_value=pd.DataFrame()),
+        pytest.raises(UpstreamError, match="no usable telemetry for driver_number=44"),
+    ):
+        await compare_service._fetch_comparable_laps(
+            MagicMock(), session_id=1, session_key=1, drivers=[(1, 44), (2, 1)],
+            sector_fractions=None,
+        )

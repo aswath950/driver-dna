@@ -611,15 +611,13 @@ def test_compare_sectors_happy(
     assert body["driver_a"]["code"] == "TAA"
     assert body["driver_b"]["code"] == "TBB"
     # Fastest lap is 78.0 s. Synthetic car_data has constant speed → cumtime
-    # is linear over distance. Compare Test Circuit has sector_fractions
-    # [0.35, 0.72]; splits are taken at grid indices i1 = round(0.35*(N-1)) and
-    # i2 = round(0.72*(N-1)) over the N_POINTS grid, then scaled by lap time.
-    n_1 = N_POINTS - 1
-    i1 = round(0.35 * n_1)
-    i2 = round(0.72 * n_1)
-    exp_s1 = round(78_000 * i1 / n_1)
-    exp_s2 = round(78_000 * (i2 - i1) / n_1)
-    exp_s3 = round(78_000 * (n_1 - i2) / n_1)
+    # is linear over distance. Its official sectors (25/28/25 s) end at 32% and
+    # 68% of the lap, too far from Compare Test Circuit's sector_fractions
+    # [0.35, 0.72] to anchor the lap to them (src/lap_alignment.py), so the
+    # splits are cumtime read at exactly 35% and 72% of the lap.
+    exp_s1 = 0.35 * 78_000
+    exp_s2 = (0.72 - 0.35) * 78_000
+    exp_s3 = (1 - 0.72) * 78_000
     splits_a = body["driver_a"]
     assert abs(splits_a["sector1_ms"] - exp_s1) <= 1
     assert abs(splits_a["sector2_ms"] - exp_s2) <= 1
