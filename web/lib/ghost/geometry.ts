@@ -187,7 +187,104 @@ export function tagPlacement(
   else if (h === "left" && xPct < edgeX) h = "right";
   if (v === "up" && yPct < edgeY) v = "down";
   else if (v === "down" && yPct > 100 - edgeY) v = "up";
-  const tx = h === "right" ? "22%" : "-120%";
-  const ty = v === "up" ? "-150%" : "40%";
-  return { side: { h, v }, transform: `translate(${tx}, ${ty})` };
+  const side: TagSide = { h, v };
+  return { side, transform: tagTransform(side) };
+}
+
+export function tagTransform(side: TagSide): string {
+  const tx = side.h === "right" ? "22%" : "-120%";
+  const ty = side.v === "up" ? "-150%" : "40%";
+  return `translate(${tx}, ${ty})`;
+}
+
+/** Approximate rendered tag size in px. */
+export const TAG_W = 44;
+export const TAG_H = 24;
+
+interface Rect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** Screen-px rect of a tag at car position `p` for a side (mirrors `tagTransform`). */
+export function tagRect(p: { x: number; y: number }, side: TagSide, w = TAG_W, h = TAG_H): Rect {
+  const x0 = side.h === "right" ? p.x + 0.22 * w : p.x - 1.2 * w;
+  const y0 = side.v === "up" ? p.y - 1.5 * h : p.y + 0.4 * h;
+  return { x0, y0, x1: x0 + w, y1: y0 + h };
+}
+
+export function rectsOverlap(a: Rect, b: Rect): boolean {
+  return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+}
+
+const inside = (r: Rect, boxW: number, boxH: number) => r.x0 >= 0 && r.y0 >= 0 && r.x1 <= boxW && r.y1 <= boxH;
+
+/**
+ * Placement of both car tags in screen px. Defaults are up-right; when the
+ * default rects overlap, the leader keeps up-right and the trailing car goes
+ * down-left. Edge flips then keep each tag in the box, and if the flips make
+ * them collide again the trailing tag flips vertically (then horizontally).
+ * `a`/`b` are car positions in px relative to the box.
+ */
+export function placeTags(
+  boxW: number,
+  boxH: number,
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  aAhead: boolean,
+): { a: TagSide; b: TagSide; transformA: string; transformB: string; dyA: number; dyB: number } {
+  // Like `tagPlacement`, but flips on the tag's real px rect instead of % insets.
+  const flip = (p: { x: number; y: number }, below: boolean): TagSide => {
+    let side: TagSide = below ? { h: "left", v: "down" } : { h: "right", v: "up" };
+    const r = tagRect(p, side);
+    if (side.h === "right" && r.x1 > boxW) side = { ...side, h: "left" };
+    else if (side.h === "left" && r.x0 < 0) side = { ...side, h: "right" };
+    if (side.v === "up" && r.y0 < 0) side = { ...side, v: "down" };
+    else if (side.v === "down" && r.y1 > boxH) side = { ...side, v: "up" };
+    return side;
+  };
+  let sa = flip(a, false);
+  let sb = flip(b, false);
+  const hit = () => rectsOverlap(tagRect(a, sa), tagRect(b, sb));
+  if (hit()) {
+    sa = flip(a, !aAhead);
+    sb = flip(b, aAhead);
+    if (hit()) {
+      const trail = aAhead ? "b" : "a";
+      const cur = trail === "a" ? sa : sb;
+      const cands: TagSide[] = [
+        { h: cur.h, v: cur.v === "up" ? "down" : "up" },
+        { h: cur.h === "left" ? "right" : "left", v: cur.v },
+        { h: cur.h === "left" ? "right" : "left", v: cur.v === "up" ? "down" : "up" },
+      ];
+      const pt = trail === "a" ? a : b;
+      for (const c of cands) {
+        if (!inside(tagRect(pt, c), boxW, boxH)) continue;
+        const ra = tagRect(a, trail === "a" ? c : sa);
+        const rb = tagRect(b, trail === "b" ? c : sb);
+        if (!rectsOverlap(ra, rb)) {
+          if (trail === "a") sa = c;
+          else sb = c;
+          break;
+        }
+      }
+    }
+  }
+  // Last resort (cars crowded into a corner): stack the trailing tag next to the leader's.
+  let dyA = 0;
+  let dyB = 0;
+  if (hit()) {
+    const trailIsA = !aAhead;
+    const leadRect = tagRect(trailIsA ? b : a, trailIsA ? sb : sa);
+    const trailRect = tagRect(trailIsA ? a : b, trailIsA ? sa : sb);
+    const down = leadRect.y1 + 2 - trailRect.y0;
+    const up = leadRect.y0 - 2 - trailRect.y1;
+    const dy = trailRect.y1 + down <= boxH ? down : up;
+    if (trailIsA) dyA = dy;
+    else dyB = dy;
+  }
+  const withDy = (side: TagSide, dy: number) => (dy ? `${tagTransform(side)} translateY(${dy.toFixed(1)}px)` : tagTransform(side));
+  return { a: sa, b: sb, transformA: withDy(sa, dyA), transformB: withDy(sb, dyB), dyA, dyB };
 }

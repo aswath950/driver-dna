@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   applyFit,
   applyFitVec,
   fitTrack,
   pathFromPoints,
+  placeTags,
   projectTrack,
   subPath,
   tagPlacement,
@@ -118,6 +119,18 @@ export function TrackMap({
   const { track, driver_a: dA, driver_b: dB } = payload;
   const { fit, xs, ys } = useTrackProjection(track, viewW, viewH, pad, allowRotate);
 
+  // Rendered width in px (0 = not measured yet, so SSR and hydration match).
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [boxPx, setBoxPx] = useState(0);
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setBoxPx(el.getBoundingClientRect().width));
+    ro.observe(el);
+    setBoxPx(el.getBoundingClientRect().width);
+    return () => ro.disconnect();
+  }, []);
+
   const vb: Box = viewBox ?? { x: 0, y: 0, w: viewW, h: viewH };
   // Zoom factor: label offsets, stroke widths and car size are multiplied by it
   // so they keep their on-screen size when a `viewBox` zooms in.
@@ -194,18 +207,29 @@ export function TrackMap({
 
   const aAhead = fA >= fB;
   const close = Math.hypot(pA.x - pB.x, pA.y - pB.y) < CLOSE_UNITS * scale;
-  const tagStyle = (p: { x: number; y: number }, below: boolean) => {
+  const tagStyle = (p: { x: number; y: number }, below: boolean, transform?: string) => {
     const left = pct(p.x, vb.x, vb.w);
     const top = pct(p.y, vb.y, vb.h);
     return {
       left: `${left.toFixed(2)}%`,
       top: `${top.toFixed(2)}%`,
-      transform: tagPlacement(left, top, below).transform,
+      transform: transform ?? tagPlacement(left, top, below).transform,
     };
   };
+  // Measured: decide in screen px so the fixed-size tags never collide or clip.
+  const placed = (() => {
+    if (boxPx <= 0) return null;
+    const boxH = (boxPx * viewH) / viewW;
+    const toPx = (p: { x: number; y: number }) => ({
+      x: ((p.x - vb.x) / vb.w) * boxPx,
+      y: ((p.y - vb.y) / vb.h) * boxH,
+    });
+    return placeTags(boxPx, boxH, toPx(pA), toPx(pB), aAhead);
+  })();
 
   return (
     <div
+      ref={boxRef}
       className={`relative w-full overflow-hidden ${className ?? ""}`}
       style={{ aspectRatio: `${viewW} / ${viewH}` }}
     >
@@ -298,14 +322,14 @@ export function TrackMap({
           <span
             aria-hidden="true"
             className="pointer-events-none absolute px-[7px] py-[3px] text-xs font-bold tracking-[0.06em] text-[#111111]"
-            style={{ ...tagStyle(pB, close && aAhead), background: dB.color }}
+            style={{ ...tagStyle(pB, close && aAhead, placed?.transformB), background: dB.color }}
           >
             {dB.code}
           </span>
           <span
             aria-hidden="true"
             className="pointer-events-none absolute px-[7px] py-[3px] text-xs font-bold tracking-[0.06em] text-[#111111]"
-            style={{ ...tagStyle(pA, close && !aAhead), background: dA.color }}
+            style={{ ...tagStyle(pA, close && !aAhead, placed?.transformA), background: dA.color }}
           >
             {dA.code}
           </span>
