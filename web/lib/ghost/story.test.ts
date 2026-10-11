@@ -8,6 +8,7 @@ import {
   momentLabel,
   momentMarkers,
   momentWeight,
+  noMomentsText,
   stripDot,
   winnerLoser,
 } from "./story";
@@ -148,5 +149,10 @@ describe("labels", () => {
     expect(momentCount(1)).toBe("1 key moment");
     expect(momentCount(4)).toBe("4 key moments");
     expect(momentCount(0)).toBe("0 key moments");
+  });
+
+  it("explains an empty Story differently without a corner map", () => {
+    expect(noMomentsText(true)).toBe("No decisive moments — these laps are within a few hundredths of a second everywhere");
+    expect(noMomentsText(false)).toBe("No key moments — they're measured corner by corner, and this circuit has no corner map yet");
   });
 });
