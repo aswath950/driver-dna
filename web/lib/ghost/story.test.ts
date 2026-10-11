@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   activeMomentIndex,
+  cornerSourceNote,
   gapStripGeometry,
   gapText,
   insightIndex,
@@ -154,5 +155,13 @@ describe("labels", () => {
   it("explains an empty Story differently without a corner map", () => {
     expect(noMomentsText(true)).toBe("No decisive moments — these laps are within a few hundredths of a second everywhere");
     expect(noMomentsText(false)).toBe("No key moments — they're measured corner by corner, and this circuit has no corner map yet");
+  });
+});
+
+describe("cornerSourceNote", () => {
+  it("only notes speed-detected corners", () => {
+    expect(cornerSourceNote("detected")).toBe("Corners detected from speed: no official corner map for this circuit yet");
+    expect(cornerSourceNote("official")).toBeNull();
+    expect(cornerSourceNote("none")).toBeNull();
   });
 });

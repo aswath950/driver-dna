@@ -392,3 +392,69 @@ def test_degenerate_inputs_give_no_moments():
     )
     assert detect_moments(lap_length_m=0.0, **base) == []
     assert detect_moments(lap_length_m=-5.0, **base) == []
+
+
+# --- Distance labels (speed-detected corners) --------------------------------
+
+
+def _dist(points, corners, **overrides) -> list[dict]:
+    return _synthetic(points, corners=corners, corner_labels="distance", **overrides)
+
+
+def test_distance_opening_names_the_first_corner_without_a_number():
+    m = _dist([(0, 0), (0.1, 0.2), (1, 0.2)], [_corner(1, 500.0)])
+    opening = m[0]
+    assert opening["kind"] == "opening"
+    assert opening["title"] == "Line to the first corner"
+    assert opening["headline"] == "Alpha leads by 0.20s into the first corner"
+    assert opening["end_fraction"] == 0.1
+
+
+def test_distance_single_corner_gain():
+    # Corner 1 (300 m) sees no change, so there is no opening; corner 2 gains 0.2 s.
+    m = _dist(_staircase([300.0, 2500.0], [0.0, 0.2]), [_corner(1, 300.0), _corner(2, 2500.0)])
+    assert [x["kind"] for x in m] == ["gain"]
+    assert m[0]["title"] == "Corner at 2.5 km"
+    assert m[0]["headline"] == "Alpha gains 0.20s through the corner at 2.5 km"
+    assert m[0]["gainer"] == "a"
+
+
+def test_distance_span_gain_uses_en_dash_range():
+    pts = [(0, 0), (0.366, 0), (0.454, 0.3), (1, 0.3)]
+    m = _dist(pts, [_corner(1, 300.0), _corner(2, 2000.0), _corner(3, 2160.0)])
+    gain = [x for x in m if x["kind"] == "gain"]
+    assert len(gain) == 1
+    assert gain[0]["title"] == "Corners at 2.0\u20132.2 km"
+    assert gain[0]["headline"] == "Alpha gains 0.30s through the corners at 2.0\u20132.2 km"
+
+
+def test_distance_span_collapses_when_both_ends_round_to_the_same_km():
+    pts = [(0, 0), (0.366, 0), (0.43, 0.3), (1, 0.3)]
+    m = _dist(pts, [_corner(1, 300.0), _corner(2, 2000.0), _corner(3, 2040.0)])
+    gain = [x for x in m if x["kind"] == "gain"]
+    assert len(gain) == 1
+    assert gain[0]["title"] == "Corner at 2.0 km"
+    assert gain[0]["headline"] == "Alpha gains 0.30s through the corner at 2.0 km"
+
+
+def test_distance_comeback_uses_peak_distance():
+    m = _dist([(0, 0), (0.5, 0.3), (1, 0.0)], [])
+    assert [x["kind"] for x in m] == ["comeback"]
+    assert m[0]["title"] == "2.5 km to the line"
+    assert m[0]["headline"] == "Beta claws back 0.30s from 2.5 km to the line"
+    assert m[0]["gainer"] == "b"
+
+
+def test_distance_mode_never_writes_turn():
+    pts = [(0, 0), (0.1, 0.2), (0.366, 0.2), (0.454, 0.4), (0.8, 0.5), (1, 0.1)]
+    m = _dist(pts, [_corner(1, 500.0), _corner(2, 2000.0), _corner(3, 2160.0)])
+    assert m
+    for x in m:
+        assert "Turn" not in x["title"] and "Turn" not in x["headline"]
+
+
+def test_turns_mode_is_the_default():
+    pts = [(0, 0), (0.1, 0.2), (1, 0.2)]
+    assert _synthetic(pts, corners=[_corner(1, 500.0)]) == _synthetic(
+        pts, corners=[_corner(1, 500.0)], corner_labels="turns"
+    )

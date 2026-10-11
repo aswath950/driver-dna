@@ -10,7 +10,9 @@ from app.services.ghost_service import (
     _fill_nearest,
     _title_name,
     build_track_geometry,
+    detected_corners,
     mini_sectors,
+    outline_length_m,
 )
 
 
@@ -167,3 +169,45 @@ def test_clean_time_rescales_monotonic_and_starts_at_zero() -> None:
 def test_title_name() -> None:
     assert _title_name("George RUSSELL") == "George Russell"
     assert _title_name("Lando Norris") == "Lando Norris"
+
+
+def _speed_with_dips(centres: list[int], n: int = 400, base: float = 280.0) -> np.ndarray:
+    i = np.arange(n)
+    sp = np.full(n, base)
+    for c in centres:
+        sp -= 150.0 * np.exp(-((i - c) ** 2) / (2 * 6.0**2))
+    return sp
+
+
+def test_outline_length_m_sums_segments_in_tenths_of_a_metre() -> None:
+    # Three 1000-unit (100 m) sides of a square; the outline is not closed.
+    assert outline_length_m([0, 1000, 1000, 0], [0, 0, 1000, 1000]) == 300.0
+    assert outline_length_m([0, 3, 6], [0, 4, 8]) == 1.0  # 10 units = 1 m
+
+
+def test_outline_length_m_rounds_to_a_tenth_and_rejects_bad_input() -> None:
+    assert outline_length_m([0, 1], [0, 1]) == 0.1  # 1.414 units = 0.1414 m
+    assert outline_length_m([0], [0]) is None
+    assert outline_length_m([0, 1], [0]) is None
+    assert outline_length_m([5, 5], [5, 5]) is None
+
+
+def test_detected_corners_map_apex_to_distance() -> None:
+    centres = [60, 150, 300]
+    sp = _speed_with_dips(centres)
+    got = detected_corners(sp, sp, 5000.0)
+    assert [c["number"] for c in got] == [1, 2, 3]
+    assert all(c["letter"] == "" for c in got)
+    for c, idx in zip(got, centres, strict=True):
+        assert c["distance_m"] == pytest.approx(idx / 399 * 5000.0, abs=5000.0 / 399 * 2)
+
+
+def test_detected_corners_are_symmetric_in_the_drivers() -> None:
+    a = _speed_with_dips([60, 150, 300])
+    b = _speed_with_dips([62, 148, 300, 220], base=270.0)
+    assert detected_corners(a, b, 5347.0) == detected_corners(b, a, 5347.0)
+
+
+def test_detected_corners_none_on_flat_speed() -> None:
+    flat = np.full(400, 250.0)
+    assert detected_corners(flat, flat, 5000.0) == []
