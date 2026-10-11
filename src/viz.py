@@ -11,6 +11,7 @@ import plotly.express as px
 
 from openf1 import OpenF1Client
 from features import N_POINTS
+from lap_alignment import refine_lap_start, resample_lap, resample_laps
 
 RACE_PALETTE = px.colors.qualitative.Dark24
 
@@ -69,6 +70,65 @@ def _build_throttle_map_fig(df: pd.DataFrame, selected: list[str], color_map: di
     return fig
 
 
+def _fastest_lap_inputs(
+    session_key: int | str,
+    driver_number: int,
+    laps_df: pd.DataFrame,
+) -> dict | None:
+    """Fetch a driver's fastest lap from the OpenF1 car_data API, with its timing.
+
+    Returns ``{"car", "lap_duration", "lap_number", "lap_start", "sector_times"}``
+    for :mod:`lap_alignment`, or None on any failure.
+
+    1. Filter laps to this driver, drop pit-out laps, find the row with the
+       minimum ``lap_duration``.
+    2. Fetch car_data from ``date_start`` to the lap end plus a 0.5 s buffer
+       (ISO-8601 strings passed to ``date>`` / ``date<``). The buffer supplies a
+       sample past the finish line to interpolate the speed on the line.
+    3. Correct ``date_start``, which trails the real line crossing by up to
+       ~0.25 s, against the driver's back-to-back laps (``refine_lap_start``).
+    """
+    drv_laps = laps_df[laps_df["driver_number"] == driver_number]
+    timed = drv_laps
+    if "is_pit_out_lap" in timed.columns:
+        timed = timed[timed["is_pit_out_lap"] != True]  # noqa: E712
+    timed = timed.dropna(subset=["lap_duration"])
+    if timed.empty:
+        return None
+
+    fastest = timed.sort_values("lap_duration", kind="stable").iloc[0]
+    lap_time = float(fastest["lap_duration"])
+    lap_number: int | None = int(fastest["lap_number"]) if pd.notna(fastest.get("lap_number")) else None
+
+    date_start = fastest.get("date_start")
+    if date_start is None or pd.isna(date_start):
+        return None
+    ts_start = pd.Timestamp(date_start)
+    ts_end = ts_start + pd.Timedelta(seconds=lap_time)
+
+    client = OpenF1Client(mode="historical")
+    car = client.get_car_data(
+        session_key=session_key,
+        driver_number=driver_number,
+        date_gte=ts_start.isoformat(),
+        date_lte=(ts_end + pd.Timedelta(seconds=0.5)).isoformat(),
+    )
+    if car.empty or "date" not in car.columns or "speed" not in car.columns:
+        return None
+
+    try:
+        sector_times = tuple(float(fastest.get(f"duration_sector_{n}")) for n in (1, 2, 3))
+    except (TypeError, ValueError):
+        sector_times = None
+    return {
+        "car": car,
+        "lap_duration": lap_time,
+        "lap_number": lap_number,
+        "lap_start": refine_lap_start(drv_laps, lap_number) if lap_number is not None else ts_start,
+        "sector_times": sector_times,
+    }
+
+
 def _fetch_fastest_lap_openf1(
     session_key: int | str,
     driver_number: int,
@@ -96,70 +156,40 @@ def _fetch_fastest_lap_openf1(
     (trace, lap_time, lap_number) where trace is a float64 ndarray of length N_POINTS,
     or (None, None, None) on any failure.
 
-    How it works
-    ------------
-    1. Filter laps to this driver, drop pit-out laps, find the row with the
-       minimum ``lap_duration``.
-    2. Use ``date_start`` and ``date_start + lap_duration`` as the car_data
-       time window (ISO-8601 strings passed to ``date>`` / ``date<``).
-    3. Fetch car_data from OpenF1 for that window.
-    4. Sort by date, compute a cumulative-distance proxy from speed × dt, then
-       resample the requested channel to N_POINTS evenly spaced distance points
-       using np.interp — matching the normalisation pipeline.py applies.
+    The lap is fetched by :func:`_fastest_lap_inputs` and resampled to N_POINTS
+    evenly spaced lap-distance points by ``lap_alignment.resample_lap``.
     """
     OPENF1_CHANNEL_COL = {"Speed": "speed", "Throttle": "throttle", "Brake": "brake"}
     col = OPENF1_CHANNEL_COL.get(channel)
     if col is None:
         return None, None, None
 
-    # --- 1. Find the fastest lap for this driver ---
-    drv_laps = laps_df[laps_df["driver_number"] == driver_number].copy()
-    if "is_pit_out_lap" in drv_laps.columns:
-        drv_laps = drv_laps[drv_laps["is_pit_out_lap"] != True]  # noqa: E712
-    drv_laps = drv_laps.dropna(subset=["lap_duration"])
-    if drv_laps.empty:
+    lap = _fastest_lap_inputs(session_key, driver_number, laps_df)
+    if lap is None or col not in lap["car"].columns:
         return None, None, None
-
-    fastest = drv_laps.sort_values("lap_duration").iloc[0]
-    lap_time = float(fastest["lap_duration"])
-    lap_number: int | None = int(fastest["lap_number"]) if pd.notna(fastest.get("lap_number")) else None
-
-    # --- 2. Build the time window ---
-    date_start = fastest.get("date_start")
-    if date_start is None or pd.isna(date_start):
-        return None, None, None
-    ts_start = pd.Timestamp(date_start)
-    ts_end = ts_start + pd.Timedelta(seconds=lap_time)
-    # Add a small buffer so we don't clip the final sample
-    date_gte = ts_start.isoformat()
-    date_lte = (ts_end + pd.Timedelta(seconds=0.5)).isoformat()
-
-    # --- 3. Fetch car_data ---
-    client = OpenF1Client(mode="historical")
-    car = client.get_car_data(
-        session_key=session_key,
-        driver_number=driver_number,
-        date_gte=date_gte,
-        date_lte=date_lte,
+    out = resample_lap(
+        lap["car"], n_points=N_POINTS, channels=(col,),
+        lap_duration=lap["lap_duration"], lap_start=lap["lap_start"],
     )
-    if car.empty or col not in car.columns or "date" not in car.columns:
+    if out is None:
         return None, None, None
+    return out[col], lap["lap_duration"], lap["lap_number"]
 
-    car = car.sort_values("date").reset_index(drop=True)
-    values = car[col].to_numpy(dtype=float)
-    if len(values) < 2:
-        return None, None, None
 
-    # --- 4. Resample to N_POINTS evenly spaced distance points ---
-    # Compute cumulative distance proxy: distance ≈ speed × dt (speed in km/h → m/s)
-    dt = car["date"].diff().dt.total_seconds().fillna(0.0).to_numpy(dtype=float)[1:]
-    speeds_ms = car["speed"].to_numpy(dtype=float)[:-1] / 3.6            # km/h → m/s
-    dist_increments = np.where(np.isfinite(speeds_ms) & np.isfinite(dt), speeds_ms * dt, 0.0)
-    dist = np.concatenate([[0.0], np.cumsum(dist_increments)])
-
-    dist_grid = np.linspace(dist[0], dist[-1], N_POINTS)
-    trace = np.interp(dist_grid, dist, values)
-    return trace, lap_time, lap_number
+def _lap_dict(lap: dict, out: dict | None) -> dict | None:
+    """Shape a resampled lap as the dict the chart builders expect."""
+    if out is None:
+        return None
+    return {
+        "speed": out["speed"],
+        "throttle": out["throttle"],
+        "brake": out["brake"],
+        "cumtime": out["cumtime"],  # elapsed seconds at each lap-distance point
+        "x": None,   # not available from OpenF1 car_data; Track Map uses dataset.parquet
+        "y": None,
+        "lap_time": lap["lap_duration"],
+        "lap_number": lap["lap_number"],
+    }
 
 
 def _fetch_fastest_lap_all_openf1(
@@ -171,93 +201,47 @@ def _fetch_fastest_lap_all_openf1(
     Fetch all telemetry channels for a driver's fastest lap from the OpenF1 API.
 
     Returns a dict with keys: ``'speed'``, ``'throttle'``, ``'brake'``,
-    ``'lap_time'``, ``'lap_number'``, ``'x'``, ``'y'``.
+    ``'cumtime'``, ``'lap_time'``, ``'lap_number'``, ``'x'``, ``'y'``.
 
     ``'x'`` and ``'y'`` are always ``None`` — OpenF1 car_data does not include
     circuit XY coordinates. Track Map falls back to dataset.parquet for these.
+
+    The lap is resampled on its own, without sector anchoring. For two laps
+    that will be compared use :func:`_fetch_fastest_lap_pair_openf1`.
     """
-    drv_laps = laps_df[laps_df["driver_number"] == driver_number].copy()
-    if "is_pit_out_lap" in drv_laps.columns:
-        drv_laps = drv_laps[drv_laps["is_pit_out_lap"] != True]  # noqa: E712
-    drv_laps = drv_laps.dropna(subset=["lap_duration"])
-    if drv_laps.empty:
+    lap = _fastest_lap_inputs(session_key, driver_number, laps_df)
+    if lap is None:
         return None
-
-    fastest = drv_laps.sort_values("lap_duration").iloc[0]
-    lap_time = float(fastest["lap_duration"])
-    lap_number: int | None = int(fastest["lap_number"]) if pd.notna(fastest.get("lap_number")) else None
-
-    date_start = fastest.get("date_start")
-    if date_start is None or pd.isna(date_start):
-        return None
-    ts_start = pd.Timestamp(date_start)
-    ts_end = ts_start + pd.Timedelta(seconds=lap_time)
-    date_gte = ts_start.isoformat()
-    date_lte = (ts_end + pd.Timedelta(seconds=0.5)).isoformat()
-
-    client = OpenF1Client(mode="historical")
-    car = client.get_car_data(
-        session_key=session_key,
-        driver_number=driver_number,
-        date_gte=date_gte,
-        date_lte=date_lte,
+    out = resample_lap(
+        lap["car"], n_points=N_POINTS, channels=("speed", "throttle", "brake"),
+        lap_duration=lap["lap_duration"], lap_start=lap["lap_start"],
     )
-    if car.empty or "date" not in car.columns or "speed" not in car.columns:
-        return None
+    return _lap_dict(lap, out)
 
-    car = car.sort_values("date").reset_index(drop=True)
 
-    # Clip to the actual lap end. The 0.5s query buffer can capture early samples
-    # from the following lap when laps are closely spaced (sprint qualifying, etc.).
-    # Clipping here keeps the distance grid faithful to the real circuit length and
-    # prevents next-lap telemetry from distorting speed/throttle/brake traces.
-    ts_end_clip = ts_end
-    if car["date"].dt.tz is not None and ts_end_clip.tzinfo is None:
-        ts_end_clip = ts_end_clip.tz_localize("UTC")
-    car = car[car["date"] <= ts_end_clip].reset_index(drop=True)
+def _fetch_fastest_lap_pair_openf1(
+    session_key: int | str,
+    driver_a: int,
+    driver_b: int,
+    laps_df: pd.DataFrame,
+    sector_fractions: list[float] | None = None,
+) -> tuple[dict | None, dict | None]:
+    """:func:`_fetch_fastest_lap_all_openf1` for the two drivers being compared.
 
-    speeds = car["speed"].to_numpy(dtype=float)
-    if len(speeds) < 2:
-        return None
-
-    # Cumulative elapsed time from real timestamps — immune to missing samples.
-    cumtime_raw = (car["date"] - car["date"].iloc[0]).dt.total_seconds().to_numpy(dtype=float)
-
-    # Pin the cumtime endpoint to the official lap_duration. After clipping, the
-    # last retained sample typically falls 0–0.27s before the exact lap finish line
-    # (3.7 Hz sampling). Normalizing ensures both drivers' cumtime scales match the
-    # authoritative lap_duration, so the Time Delta final gap is always correct.
-    if cumtime_raw[-1] > 0:
-        cumtime_raw = cumtime_raw * (lap_time / cumtime_raw[-1])
-
-    dt = car["date"].diff().dt.total_seconds().fillna(0.0).to_numpy(dtype=float)[1:]
-    speeds_ms = speeds[:-1] / 3.6
-    dist_increments = np.where(np.isfinite(speeds_ms) & np.isfinite(dt), speeds_ms * dt, 0.0)
-    dist = np.concatenate([[0.0], np.cumsum(dist_increments)])
-    dist_grid = np.linspace(dist[0], dist[-1], N_POINTS)
-
-    def _resample(col: str) -> np.ndarray:
-        if col not in car.columns:
-            return np.full(N_POINTS, np.nan)
-        return np.interp(dist_grid, dist, car[col].to_numpy(dtype=float))
-
-    # Resample cumtime over track distance so that delta = cumtime_B(d) - cumtime_A(d)
-    # represents the true time gap when both cars are at the same point on track.
-    # dist can have flat (non-increasing) segments near zero speed; deduplicate to
-    # guarantee a strictly-increasing xp for np.interp.
-    dist_unique, unique_idx = np.unique(dist, return_index=True)
-    cumtime_unique = cumtime_raw[unique_idx]
-
-    return {
-        "speed": _resample("speed"),
-        "throttle": _resample("throttle"),
-        "brake": _resample("brake"),
-        "cumtime": np.interp(dist_grid, dist_unique, cumtime_unique),  # elapsed seconds at each distance point
-        "x": None,   # not available from OpenF1 car_data; Track Map uses dataset.parquet
-        "y": None,
-        "lap_time": lap_time,
-        "lap_number": lap_number,
-    }
+    With the circuit's ``sector_fractions``, both laps are anchored to the
+    official sector times when both can be, otherwise neither is (see
+    ``lap_alignment.resample_laps``).
+    """
+    laps = [_fastest_lap_inputs(session_key, drv, laps_df) for drv in (driver_a, driver_b)]
+    present = [lap for lap in laps if lap is not None]
+    resampled = iter(resample_laps(
+        present, n_points=N_POINTS, channels=("speed", "throttle", "brake"),
+        sector_fractions=sector_fractions,
+    ))
+    data_a, data_b = (
+        _lap_dict(lap, next(resampled)) if lap is not None else None for lap in laps
+    )
+    return data_a, data_b
 
 
 def _build_track_map_fig(
@@ -605,14 +589,14 @@ def _build_sector_times_fig(
     if not sector_fractions or len(sector_fractions) != 2:
         return _fallback("Sector boundaries not available — re-run python src/generate_circuits.py")
 
-    n = len(data_a["cumtime"])
-    s1_frac, s2_frac = sector_fractions
-    i1 = int(round(s1_frac * (n - 1)))
-    i2 = int(round(s2_frac * (n - 1)))
-
+    # cumtime read at the exact sector-line fractions (interpolated between grid
+    # points): the official sector times when both laps are sector-anchored.
+    grid = np.linspace(0.0, 1.0, len(data_a["cumtime"]))
     ca, cb = data_a["cumtime"], data_b["cumtime"]
-    s1a, s2a, s3a = ca[i1], ca[i2] - ca[i1], ca[-1] - ca[i2]
-    s1b, s2b, s3b = cb[i1], cb[i2] - cb[i1], cb[-1] - cb[i2]
+    a1, a2 = np.interp(sector_fractions, grid, ca)
+    b1, b2 = np.interp(sector_fractions, grid, cb)
+    s1a, s2a, s3a = a1, a2 - a1, ca[-1] - a2
+    s1b, s2b, s3b = b1, b2 - b1, cb[-1] - b2
 
     if any(not np.isfinite(v) or v <= 0 for v in [s1a, s2a, s3a, s1b, s2b, s3b]):
         return _fallback("Sector time data is inconsistent — telemetry may be incomplete")

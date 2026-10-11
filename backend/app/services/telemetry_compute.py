@@ -2,9 +2,10 @@
 
 Ported from ``src/viz.py`` — the legacy Streamlit implementation is the
 canonical reference; this module reproduces the same post-fetch processing
-(distance dedup, cumtime anchoring, microsector winner colouring, sector-
-fraction overlays) so the industrialized backend produces byte-comparable
-data and visually identical Plotly figures.
+(lap alignment, microsector winner colouring, sector-fraction overlays) so the
+industrialized backend produces byte-comparable data and visually identical
+Plotly figures. Lap alignment itself lives in ``src/lap_alignment.py``, which
+both use.
 
 All functions are pure: no DB, no HTTP. The caller is responsible for
 fetching the raw OpenF1 ``car_data`` DataFrame and the circuit geometry
@@ -13,9 +14,13 @@ fetching the raw OpenF1 ``car_data`` DataFrame and the circuit geometry
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+
+from src.lap_alignment import resample_lap, resample_laps
 
 # Number of evenly-spaced distance samples per resampled trace. Raised from the
 # legacy 200 (``src/features.N_POINTS`` / ``src/viz``) to 400 for finer corner
@@ -116,89 +121,82 @@ def samples_to_jsonb(car_df: pd.DataFrame) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def car_data_window(date_start: object, lap_duration: float) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """``(date_gte, date_lte)`` for fetching one lap's car_data from OpenF1:
+    from the lap's ``date_start`` to its end plus a 0.5 s buffer, so a sample
+    past the finish line is there to interpolate the speed on the line."""
+    start = pd.Timestamp(date_start)
+    return start, start + pd.Timedelta(seconds=lap_duration + 0.5)
+
+
 def process_car_data(
     car: pd.DataFrame,
     *,
     lap_duration: float,
-    lap_end: pd.Timestamp | None = None,
+    lap_start: pd.Timestamp | None = None,
     lap_number: int | None = None,
+    sector_times: Sequence[float] | None = None,
+    sector_fractions: Sequence[float] | None = None,
 ) -> dict | None:
-    """Resample one driver's fastest-lap car_data to N_POINTS distance points.
+    """Resample one lap's car_data to N_POINTS evenly spaced lap-distance points.
 
-    Algorithm — direct port of ``src/viz._fetch_fastest_lap_all_openf1`` from
-    line 208 onwards:
+    Positions come from ``src.lap_alignment``, shared with ``src/viz``:
 
-    1. Sort by ``date``. If ``lap_end`` is given, clip rows beyond it (the
-       OpenF1 query buffer can capture early next-lap samples).
-    2. Build ``cumtime_raw`` from raw timestamp diffs, then rescale so
-       ``cumtime_raw[-1] == lap_duration`` exactly (anchors to the official
-       lap duration).
-    3. Build a cumulative-distance proxy: ``dist = cumsum(speed_ms × dt)``.
-    4. Resample speed/throttle/brake/rpm/n_gear/drs to N_POINTS evenly-spaced
-       distance points via ``np.interp``.
-    5. For cumtime, deduplicate ``dist`` with ``np.unique`` first — zero-speed
-       sections produce non-increasing distance values that would otherwise
-       cause spikes in the time delta.
+    1. Time runs from the timing line at ``lap_start`` (the first sample when
+       unknown) to ``lap_start + lap_duration``, with the speed interpolated
+       on the line at both ends. Later samples (the fetch buffer) only set the
+       speed on the finish line.
+    2. Distance is the trapezoid integral of speed.
+    3. With ``sector_times`` (S1, S2, S3 seconds) and the circuit's
+       ``sector_fractions``, the official sector crossings are pinned to the
+       sector lines. Laps that will be compared must go through
+       :func:`process_laps`, which anchors all of them or none.
 
-    Returns ``None`` if the input has <2 usable samples.
+    ``cumtime`` therefore runs from exactly 0 to ``lap_duration``, and its
+    zero-speed plateaus can't make it step backwards.
+
+    Returns the six channels and ``cumtime`` as N_POINTS arrays, plus
+    ``lap_time``, ``lap_number`` and ``sector_anchored``. Returns ``None`` if
+    fewer than two samples fall inside the lap.
     """
-    if car.empty or "date" not in car.columns or "speed" not in car.columns:
-        return None
-
-    car = car.sort_values("date").reset_index(drop=True)
-
-    if lap_end is not None:
-        ts_end_clip = lap_end
-        if car["date"].dt.tz is not None and ts_end_clip.tzinfo is None:
-            ts_end_clip = ts_end_clip.tz_localize("UTC")
-        car = car[car["date"] <= ts_end_clip].reset_index(drop=True)
-
-    # Coerce so a pd.NA-backfilled speed column (OpenF1 omitted it) becomes NaN
-    # instead of raising in .to_numpy(dtype=float); a no-op for real numeric data.
-    speeds = pd.to_numeric(car["speed"], errors="coerce").to_numpy(dtype=float)
-    if len(speeds) < 2:
-        return None
-
-    cumtime_raw = (
-        (car["date"] - car["date"].iloc[0]).dt.total_seconds().to_numpy(dtype=float)
+    out = resample_lap(
+        car,
+        n_points=N_POINTS,
+        channels=_SAMPLE_COLUMNS,
+        lap_duration=lap_duration,
+        lap_start=lap_start,
+        sector_times=sector_times,
+        sector_fractions=sector_fractions,
     )
-    if cumtime_raw[-1] > 0:
-        cumtime_raw = cumtime_raw * (lap_duration / cumtime_raw[-1])
+    if out is None:
+        return None
+    out["lap_time"] = float(lap_duration)
+    out["lap_number"] = lap_number
+    return out
 
-    dt = car["date"].diff().dt.total_seconds().fillna(0.0).to_numpy(dtype=float)[1:]
-    speeds_ms = speeds[:-1] / 3.6
-    dist_increments = np.where(
-        np.isfinite(speeds_ms) & np.isfinite(dt), speeds_ms * dt, 0.0
+
+def process_laps(
+    laps: Sequence[Mapping],
+    *,
+    sector_fractions: Sequence[float] | None = None,
+) -> list[dict | None]:
+    """:func:`process_car_data` for laps that will be compared with each other.
+
+    Each item holds that lap's ``process_car_data`` keyword arguments
+    (``car``, ``lap_duration`` and optionally ``lap_start``, ``lap_number``,
+    ``sector_times``). Sector anchoring is applied to every lap or to none: an
+    anchored lap sits on the circuit's sector fractions while an unanchored
+    one stays on its own integrated distance, and mixing the two misaligns
+    them.
+    """
+    results = resample_laps(
+        laps, n_points=N_POINTS, channels=_SAMPLE_COLUMNS, sector_fractions=sector_fractions
     )
-    dist = np.concatenate([[0.0], np.cumsum(dist_increments)])
-    dist_grid = np.linspace(dist[0], dist[-1], N_POINTS)
-
-    def _resample(col: str) -> np.ndarray:
-        if col not in car.columns:
-            return np.full(N_POINTS, np.nan)
-        # ``pd.to_numeric(..., coerce)`` first: a column OpenF1 omitted is
-        # backfilled with ``pd.NA`` by the client, and ``.to_numpy(dtype=float)``
-        # raises on ``pd.NA``. Coercing maps NA/non-numeric to NaN, which
-        # np.interp propagates as NaN samples rather than crashing the fetch.
-        fp = pd.to_numeric(car[col], errors="coerce").to_numpy(dtype=float)
-        return np.interp(dist_grid, dist, fp)
-
-    # Dedup distance for cumtime interpolation (flat segments break np.interp).
-    dist_unique, unique_idx = np.unique(dist, return_index=True)
-    cumtime_unique = cumtime_raw[unique_idx]
-    cumtime = np.interp(dist_grid, dist_unique, cumtime_unique)
-
-    return {
-        "speed": _resample("speed"),
-        "throttle": _resample("throttle"),
-        "brake": _resample("brake"),
-        "rpm": _resample("rpm"),
-        "n_gear": _resample("n_gear"),
-        "drs": _resample("drs"),
-        "cumtime": cumtime,
-        "lap_time": float(lap_duration),
-        "lap_number": lap_number,
-    }
+    for lap, out in zip(laps, results):
+        if out is not None:
+            out["lap_time"] = float(lap["lap_duration"])
+            out["lap_number"] = lap.get("lap_number")
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -872,17 +870,19 @@ def compute_sector_times(
 ) -> tuple[float, float, float] | None:
     """Return (s1, s2, s3) seconds from a cumtime array and sector fractions.
 
+    ``cumtime`` is read at the exact sector-line fractions, interpolating
+    between grid points. For sector-anchored laps that gives back the
+    official sector times.
+
     None if any sector is non-positive or non-finite.
     """
     if not sector_fractions or len(sector_fractions) != 2:
         return None
-    n = len(cumtime)
-    s1_frac, s2_frac = sector_fractions
-    i1 = int(round(s1_frac * (n - 1)))
-    i2 = int(round(s2_frac * (n - 1)))
-    s1 = float(cumtime[i1])
-    s2 = float(cumtime[i2] - cumtime[i1])
-    s3 = float(cumtime[-1] - cumtime[i2])
+    grid = np.linspace(0.0, 1.0, len(cumtime))
+    t1, t2 = np.interp(sector_fractions, grid, cumtime)
+    s1 = float(t1)
+    s2 = float(t2 - t1)
+    s3 = float(cumtime[-1] - t2)
     if any(not np.isfinite(v) or v <= 0 for v in (s1, s2, s3)):
         return None
     return s1, s2, s3
