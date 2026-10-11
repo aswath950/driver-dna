@@ -31,50 +31,52 @@ export function CockpitAnalystView({ payload }: GhostViewProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap gap-5">
-        <CockpitPanel driver={a} f={s.fA} isLead={s.aAhead} gapS={s.gapS} cells={cellsA} />
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(260px,340px)_minmax(0,1fr)]">
+        <CockpitPanel driver={a} f={s.fA} isLead={s.aAhead} gapS={s.gapS} cells={cellsA} className="order-1" />
 
-        <section aria-labelledby="ckx-map" className={`${CARD} flex min-w-0 flex-[0_1_380px] flex-col gap-3 p-3.5 max-md:flex-[1_1_300px]`}>
+        <section aria-labelledby="ckx-map" className={`${CARD} order-2 flex min-w-0 flex-col gap-3 p-3.5 lg:order-3 lg:col-span-2 xl:order-2 xl:col-span-1`}>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3">
             <h2 id="ckx-map" className={H2}>Track dominance</h2>
             <span className="text-[13px] tabular-nums text-white/70">
               {a.code} {d.tallyA} · {b.code} {d.tallyB} · {d.decided} of 25 decided
             </span>
           </div>
-          <TrackMap
-            payload={payload}
-            viewW={360}
-            viewH={540}
-            pad={30}
-            allowRotate
-            fA={s.fA}
-            fB={s.fB}
-            tau={clock.tau}
-            fTrail={s.fTrail}
-            dominance="decided"
-            trackWidth={16}
-            carRadius={8}
-            className="bg-[#141414]"
-            ariaLabel={`Track map of ${payload.circuit_name}, coloured by who was quicker in each decided mini-sector`}
-          />
-          <div aria-live="off" className="flex flex-col gap-1 border border-white/20 bg-[#111111] px-3 py-2.5">
-            <span className="text-[10px] uppercase tracking-[0.14em] text-white/60">Gap</span>
-            <span className="text-[30px] font-bold leading-none tabular-nums">{formatGap(s.gapS)}s</span>
-            <span className="text-xs font-bold" style={{ color: lead.color }}>
-              {lead.code} ahead
-            </span>
-            {s.gapM != null && (
-              <span className="text-xs tabular-nums text-white/70">{Math.round(s.gapM)} m on track</span>
-            )}
+          <div className="mx-auto flex w-full max-w-[420px] flex-col gap-3 xl:max-w-none">
+            <TrackMap
+              payload={payload}
+              viewW={360}
+              viewH={540}
+              pad={30}
+              allowRotate
+              fA={s.fA}
+              fB={s.fB}
+              tau={clock.tau}
+              fTrail={s.fTrail}
+              dominance="decided"
+              trackWidth={16}
+              carRadius={8}
+              className="bg-[#141414]"
+              ariaLabel={`Track map of ${payload.circuit_name}, coloured by who was quicker in each decided mini-sector`}
+            />
+            <div aria-live="off" className="flex flex-col gap-1 border border-white/20 bg-[#111111] px-3 py-2.5">
+              <span className="text-[10px] uppercase tracking-[0.14em] text-white/60">Gap</span>
+              <span className="text-[30px] font-bold leading-none tabular-nums">{formatGap(s.gapS)}s</span>
+              <span className="text-xs font-bold" style={{ color: lead.color }}>
+                {lead.code} ahead
+              </span>
+              {s.gapM != null && (
+                <span className="text-xs tabular-nums text-white/70">{Math.round(s.gapM)} m on track</span>
+              )}
+            </div>
           </div>
         </section>
 
-        <CockpitPanel driver={b} f={s.fB} isLead={!s.aAhead} gapS={s.gapS} cells={cellsB} />
+        <CockpitPanel driver={b} f={s.fB} isLead={!s.aAhead} gapS={s.gapS} cells={cellsB} className="order-3 lg:order-2 xl:order-3" />
       </div>
 
       <TransportBar clock={clock} duration={duration} markers={sectorMarkers(payload)} idPrefix="cockpit" />
 
-      <section aria-labelledby="ckx-trace" className={`${CARD} flex flex-col gap-3 p-4`}>
+      <section aria-labelledby="ckx-trace" className={`${CARD} flex min-w-0 flex-col gap-3 p-4`}>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <h2 id="ckx-trace" className={H2}>Telemetry and mini-sectors by lap distance</h2>
           <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 text-xs text-white/80">
