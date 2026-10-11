@@ -35,7 +35,7 @@ Findings:
 |---|---|---|---|
 | CV-1 | Done | `fix/circuit-venues` | 9e0f447 |
 | CV-2 | Done | `fix/ghost-no-corner-moments` | 8413923 |
-| CV-3 | Open | `feat/ghost-detected-corners` | |
+| CV-3 | Done | `feat/ghost-detected-corners` | 46a8250 |
 
 ## CV-1: Resolve circuits by venue; add the Madring and Kuala Lumpur
 
