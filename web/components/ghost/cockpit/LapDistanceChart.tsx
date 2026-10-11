@@ -132,7 +132,7 @@ export function LapDistanceChart({ payload, fA, fB, fLead, gapSigned, decided }:
   const sf = payload.sector_fractions;
 
   return (
-    <div className="max-w-full overflow-x-auto">
+    <div className="max-w-full overflow-x-auto overflow-y-hidden">
       <div className="relative w-full min-w-[640px]" style={{ aspectRatio: `${CHART.w} / ${CHART.h}` }}>
         <svg
           viewBox={`0 0 ${CHART.w} ${CHART.h}`}
