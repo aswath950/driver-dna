@@ -11,8 +11,11 @@ Algorithm:
    corners are less than 260 m apart. Each group becomes a *zone*, padded 170 m
    before its first and 110 m after its last corner, with ``change`` = the gap
    change across the zone.
-2. **Opening**: the largest ``|gap|`` within the first 15% of the lap, if it
-   exceeds 0.05 s, spanning the line to the end of the first corner group.
+2. **Opening**: the gap at the first corner, if ``|gap|`` there exceeds
+   0.05 s, spanning the line to that corner ("X leads by v into Turn N"). No
+   corners, no opening. If the first zone straddles the first corner, it is
+   clipped to start at the opening's end so it measures only what happens after
+   Turn 1 and cannot overlap the opening.
 3. **Ranked zones**: ``|change| >= 0.03`` s, largest first (stable). Up to two
    non-overlapping zones become ``gain`` moments.
 4. **Comeback**: the lap's largest ``|gap|`` is followed by a loss of at least
@@ -37,7 +40,6 @@ _GROUP_DISTANCE_M = 260.0
 _ZONE_LEAD_M = 170.0
 _ZONE_TRAIL_M = 110.0
 _MIN_ZONE_CHANGE_S = 0.03
-_OPENING_WINDOW = 0.15
 _OPENING_MIN_GAP_S = 0.05
 _COMEBACK_MIN_SWING_S = 0.05
 _COMEBACK_MAX_PEAK = 0.97
@@ -168,29 +170,33 @@ def detect_moments(
         return any(f0 < m["end_fraction"] and m["start_fraction"] < f1 for m in chosen)
 
     # -- Opening ----------------------------------------------------------
-    head_gap = gap[grid <= _OPENING_WINDOW]
-    v = float(head_gap[int(np.argmax(np.abs(head_gap)))])
-    if abs(v) > _OPENING_MIN_GAP_S:
-        f1 = (
-            min(1.0, (groups[0][-1]["m"] + _ZONE_TRAIL_M) / length)
-            if groups
-            else _OPENING_WINDOW
-        )
-        leader = "b" if v < 0 else "a"
-        chosen.append(
-            record(
-                "opening",
-                corner_label(0.0, f1, "Turn 1"),
-                f"{names[leader]} leads by {abs(v):.2f}s into Turn 1",
-                leader,
-                abs(v),
-                "Speed at the line",
-                int(round(float(spa[0]))),
-                int(round(float(spb[0]))),
-                0.0,
-                f1,
+    f_open = min(1.0, cs[0]["m"] / length) if cs else 0.0
+    if f_open > 0:
+        v = interp(gap, f_open)
+        if abs(v) > _OPENING_MIN_GAP_S:
+            leader = "b" if v < 0 else "a"
+            label = cs[0]["label"]
+            chosen.append(
+                record(
+                    "opening",
+                    f"Line to Turn {label}",
+                    f"{names[leader]} leads by {abs(v):.2f}s into Turn {label}",
+                    leader,
+                    abs(v),
+                    "Speed at the line",
+                    int(round(float(spa[0]))),
+                    int(round(float(spb[0]))),
+                    0.0,
+                    f_open,
+                )
             )
-        )
+            # Clip a first zone that straddles Turn 1 so it measures only what
+            # happens after it. Use the opening's stored (rounded) end fraction
+            # so the overlap test sees touching, not a 1e-5 overlap.
+            z0 = zones[0]
+            if z0["f0"] < f_open < z0["f1"]:
+                z0["f0"] = chosen[-1]["end_fraction"]
+                z0["change"] = interp(gap, z0["f1"]) - interp(gap, z0["f0"])
 
     # -- Ranked zones and gains ------------------------------------------
     ranked = sorted(
