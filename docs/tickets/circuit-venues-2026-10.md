@@ -34,7 +34,7 @@ Findings:
 | Ticket | Status | Branch | Merge commit |
 |---|---|---|---|
 | CV-1 | Done | `fix/circuit-venues` | 9e0f447 |
-| CV-2 | Open | `fix/ghost-no-corner-moments` | |
+| CV-2 | Done | `fix/ghost-no-corner-moments` | 8413923 |
 
 ## CV-1: Resolve circuits by venue; add the Madring and Kuala Lumpur
 
