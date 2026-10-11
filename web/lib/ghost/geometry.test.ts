@@ -238,3 +238,12 @@ describe("placeTags edge flips", () => {
     expect(r.b.h).toBe("right");
   });
 });
+
+describe("rectsOverlap", () => {
+  const r = { x0: 0, y0: 0, x1: 10, y1: 10 };
+  it("treats touching rects as clear unless a gap is asked for", () => {
+    expect(rectsOverlap(r, { x0: 10, y0: 0, x1: 20, y1: 10 })).toBe(false);
+    expect(rectsOverlap(r, { x0: 11, y0: 0, x1: 20, y1: 10 }, 2)).toBe(true);
+    expect(rectsOverlap(r, { x0: 13, y0: 0, x1: 20, y1: 10 }, 2)).toBe(false);
+  });
+});
