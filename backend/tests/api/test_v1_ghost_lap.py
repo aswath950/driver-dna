@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 
+import numpy as np
 import pytest
 import responses
 import sqlalchemy as sa
@@ -234,6 +236,56 @@ def test_ghost_lap_happy(client: TestClient, ghost_session: tuple[int, int, int]
     assert starts == sorted(starts)
     for m in moments:
         assert m["t_enter"] < m["t_exit"]
+
+
+def test_ghost_lap_gap_is_sector_anchored(
+    client: TestClient, ghost_session: tuple[int, int, int]
+) -> None:
+    """Both laps go through the paired fetch, so official sectors anchor the clocks."""
+    sid, drv_a, drv_b = ghost_session
+    # Anchoring only applies when the official sectors sit within ~10% of the
+    # circuit's sector lines (0.35 / 0.72), so the fixture's 25/28/25 for A is
+    # replaced by splits that agree with them.
+    s1_a, s1_b = 27.3, 26.6
+    eng = sa.create_engine(settings.DATABASE_URL_SYNC, future=True)
+    with eng.begin() as conn:
+        conn.execute(sa.text(
+            "UPDATE lap_times SET sector1_ms = 27300, sector2_ms = 29000, sector3_ms = 21700 "
+            "WHERE session_id = :s AND driver_id = :d AND lap_number = 3"
+        ), {"s": sid, "d": drv_a})
+        conn.execute(sa.text(
+            "INSERT INTO lap_times (session_id, driver_id, lap_number, lap_time_ms, "
+            "sector1_ms, sector2_ms, sector3_ms, is_pit_out, is_pit_in) "
+            "VALUES (:s, :d, 3, 77000, 26600, 28600, 21800, false, false)"
+        ), {"s": sid, "d": drv_b})
+        # Serve both laps from the telemetry cache, so the official sectors come
+        # from lap_times (a live fetch would take them from OpenF1's /laps).
+        for did, car in ((drv_a, _CAR_A), (drv_b, _CAR_B)):
+            start = datetime(2099, 4, 1, 15, 3, tzinfo=UTC)
+            n = 800  # 100 ms samples spanning the lap and a little beyond
+            samples = {
+                "dates": [(start + timedelta(milliseconds=100 * i)).isoformat() for i in range(n)],
+                "speed": [250.0 + (car % 3) * 10] * n,
+                "throttle": [100.0] * n,
+                "brake": [0.0] * n,
+                "rpm": [12000.0] * n,
+                "n_gear": [7.0] * n,
+                "drs": [0.0] * n,
+            }
+            conn.execute(sa.text(
+                "INSERT INTO car_telemetry (session_id, driver_id, lap_number, lap_duration, samples) "
+                "VALUES (:s, :d, 3, :t, CAST(:j AS JSONB))"
+            ), {"s": sid, "d": did, "j": json.dumps(samples), "t": 78.0 if did == drv_a else _LAP_B})
+    r = _get_ghost(client, sid, drv_a, drv_b)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["driver_b"]["sector_times"] == [26.6, 28.6, 21.8]
+
+    frac = body["sector_fractions"][0]
+    grid = [i / (body["n_points"] - 1) for i in range(body["n_points"])]
+    gap_at_s1 = float(np.interp(frac, grid, body["gap"]))
+    assert gap_at_s1 == pytest.approx(s1_b - s1_a, abs=5e-3)
+    assert body["gap"][-1] == pytest.approx(_LAP_B - 78.0, abs=2e-3)
 
 
 def test_ghost_lap_same_driver_is_400(
