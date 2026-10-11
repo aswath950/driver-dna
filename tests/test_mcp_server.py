@@ -424,6 +424,40 @@ class TestGetChannelComparison:
             data_a_arg = call_kwargs[0][0]
             assert data_a_arg["x"] == circuit_xy["x"]
 
+    def test_track_map_resolves_circuit_by_venue_key(
+        self, sessions_df, drivers_df, laps_df, telemetry_data, circuit_xy
+    ):
+        # 2026 "Spanish Grand Prix" is the Madring (circuit_key 153); the name alone
+        # would pick Barcelona's outline.
+        barcelona = {"x": [-1.0] * 500, "y": [-1.0] * 500, "circuit_key": 15}
+        madring = {**circuit_xy, "circuit_key": 153}
+        sessions = sessions_df.assign(circuit_key=153)
+        mock_fig = go.Figure()
+        with patch("server.OpenF1Client") as MockClient, \
+             patch("server._fetch_fastest_lap_all_openf1", return_value=telemetry_data), \
+             patch("server._build_track_map_fig", return_value=mock_fig) as mock_tm, \
+             patch.dict("server.CIRCUITS", {"Spanish Grand Prix": barcelona, "Madring": madring}, clear=True):
+            self._setup_client(MockClient, sessions, laps_df, drivers_df)
+            mcp_server.get_channel_comparison(
+                2026, "Spanish Grand Prix", "Race", 1, 44, "Track Map"
+            )
+            assert mock_tm.call_args[0][0]["x"] == circuit_xy["x"]
+
+    def test_track_map_without_circuit_key_falls_back_to_name(
+        self, sessions_df, drivers_df, laps_df, telemetry_data
+    ):
+        barcelona = {"x": [-1.0] * 500, "y": [-1.0] * 500, "circuit_key": 15}
+        mock_fig = go.Figure()
+        with patch("server.OpenF1Client") as MockClient, \
+             patch("server._fetch_fastest_lap_all_openf1", return_value=telemetry_data), \
+             patch("server._build_track_map_fig", return_value=mock_fig) as mock_tm, \
+             patch.dict("server.CIRCUITS", {"Spanish Grand Prix": barcelona}, clear=True):
+            self._setup_client(MockClient, sessions_df, laps_df, drivers_df)
+            mcp_server.get_channel_comparison(
+                2024, "Spanish Grand Prix", "Race", 1, 44, "Track Map"
+            )
+            assert mock_tm.call_args[0][0]["x"] == barcelona["x"]
+
     def test_track_map_raises_when_circuit_not_in_circuits_dict(
         self, sessions_df, drivers_df, laps_df, telemetry_data
     ):

@@ -81,7 +81,10 @@ The table below was verified against OpenF1 meetings and FastF1 schedules for 20
 ### 2. Two new venue entries
 
 - **Madring:** from the 2026 Spanish Grand Prix race, FastF1 2026 round 14.
-- **Kuala Lumpur:** from the 2026 Bahrain Grand Prix race, FastF1 2026 round 16. If that race's telemetry won't load, use qualifying.
+- **Kuala Lumpur:** from the 2026 Bahrain Grand Prix, FastF1 2026 round 16. It is built from **qualifying**, because FastF1's race lap timing for this event is out of step with its telemetry.
+  - On every race lap, `LapStartTime` sits 19.6 s before the true line crossing (median over 1,117 laps). That moved the outline's start/finish about 1.15 km back along the lap, onto the back straight that runs parallel to the main straight, and shifted the sector lines by 0.21 of a lap.
+  - OpenF1's car position at a lap start lands 365 m from the race-based start, but about 30 m from the qualifying-based one.
+  - Qualifying, the Madring race and every 2024 race behind the original 24 outlines are consistent. Their median offsets are 0.16 s or less.
 - **Same method as the existing entries:** use the driver with the most laps, take their fastest quick lap, resample to 500 points by distance, and derive the sector fractions from that lap.
 - **New venues use OpenF1's `circuit_short_name` as their key,** because a GP name can move between venues. The existing 24 keys stay as they are, and "Spanish Grand Prix" keeps meaning Barcelona-Catalunya in this file.
 
@@ -92,6 +95,7 @@ Update `src/generate_circuits.py` so this is reproducible:
   - ("Madring", 2026, "Spanish Grand Prix", 153)
   - ("Kuala Lumpur", 2026, "Bahrain Grand Prix", 12)
 - If a loaded session's circuit key isn't the expected one, skip that entry with an error. Never write another venue's outline.
+- Guard the reference lap's timing: `Sector1SessionTime − LapStartTime` must agree with `Sector1Time`, and the same for sector 2, within 0.5 s. If it doesn't, the session's lap starts are out of step with the telemetry the outline is sliced from, so skip it. Try the race first, then qualifying.
 - Keep the skip-existing behaviour and the output format.
 
 ### 3. Shared resolver: `src/circuit_venues.py`

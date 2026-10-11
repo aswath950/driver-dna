@@ -586,3 +586,78 @@ def test_sync_logs_skipped_drivers_and_dropped_laps(
         db.rollback()
     assert "skipped 1 driver(s) with no team (kept 1): NOT" in caplog.text
     assert "dropped 2 lap(s) for 1 driver number(s)" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Circuit venue resolution (circuit_key first, GP name as fallback)
+# ---------------------------------------------------------------------------
+
+
+def _hydrate_event_circuit(
+    engine: sa.Engine, meeting_name: str, circuit_key: Any
+) -> dict[str, Any]:
+    """Hydrate a one-session weekend and return the linked circuit row."""
+    session = {**_MOCK_SESSIONS[0], "meeting_name": meeting_name}
+    if circuit_key is not None:
+        session["circuit_key"] = circuit_key
+    routes = {**_ROUTES, "sessions": [session]}
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        for _ in range(3):
+            for path, payload in routes.items():
+                rsps.add(responses.GET, f"{OPENF1_BASE}/{path}", json=payload)
+        hydrate_session.run(year=2099, grand_prix=meeting_name, session_type="R")
+    with engine.connect() as conn:
+        row = conn.execute(
+            sa.text(
+                "SELECT e.name AS event_name, c.name, c.x, c.y, c.sector_fractions "
+                "FROM events e JOIN circuits c ON c.id = e.circuit_id"
+            )
+        ).one()
+    return dict(row._mapping)
+
+
+def test_hydrate_links_madring_by_circuit_key(clean_db: sa.Engine) -> None:
+    from src.circuit_venues import load_circuits
+
+    madring = load_circuits()["Madring"]
+    row = _hydrate_event_circuit(clean_db, "Spanish Grand Prix", 153)
+
+    assert row["name"] == "Madring"
+    assert row["event_name"] == "Spanish Grand Prix"  # the event keeps the OpenF1 meeting name
+    assert row["x"] == madring["x"]
+    assert row["y"] == madring["y"]
+    assert row["sector_fractions"] == madring["sector_fractions"]
+
+
+def test_hydrate_links_barcelona_by_circuit_key(clean_db: sa.Engine) -> None:
+    row = _hydrate_event_circuit(clean_db, "Barcelona Grand Prix", 15)
+
+    assert row["name"] == "Spanish Grand Prix"
+    assert row["event_name"] == "Barcelona Grand Prix"
+
+
+def test_hydrate_unknown_key_with_conflicting_name_links_unknown(
+    clean_db: sa.Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    lg = hydrate_session.logger
+    lg.disabled = False
+    lg.propagate = True
+    with caplog.at_level("WARNING", logger=lg.name):
+        row = _hydrate_event_circuit(clean_db, "Bahrain Grand Prix", 9999)
+
+    assert row["name"] == "Unknown"
+    assert row["x"] is None
+    assert "Bahrain Grand Prix" in caplog.text
+    assert "9999" in caplog.text
+
+
+@pytest.mark.parametrize("missing", [None, float("nan")])
+def test_hydrate_without_circuit_key_falls_back_to_name(
+    clean_db: sa.Engine, missing: float | None
+) -> None:
+    # Rows predating OpenF1's circuit_key (or NaN after a frame merge) resolve by
+    # name/alias exactly as before.
+    row = _hydrate_event_circuit(clean_db, "Barcelona Grand Prix", missing)
+
+    assert row["name"] == "Spanish Grand Prix"
+    assert row["x"] is not None
