@@ -5,10 +5,13 @@ import {
   blendBox,
   fitTrack,
   pathFromPoints,
+  placeTags,
   projectTrack,
+  rectsOverlap,
   smoothstep,
   subPath,
   tagPlacement,
+  tagRect,
   zoomBox,
 } from "./geometry";
 import { makePayload } from "./fixtures";
@@ -172,5 +175,66 @@ describe("tagPlacement", () => {
     expect(tagPlacement(50, 50, false).transform).toBe("translate(22%, -150%)");
     expect(tagPlacement(50, 50, true).transform).toBe("translate(-120%, 40%)");
     expect(tagPlacement(99, 1, false).transform).toBe("translate(-120%, 40%)");
+  });
+});
+
+describe("placeTags", () => {
+  const W = 339;
+  const H = 170;
+  const shifted = (p: { x: number; y: number }, side: ReturnType<typeof placeTags>["a"], dy: number) => {
+    const r = tagRect(p, side);
+    return { ...r, y0: r.y0 + dy, y1: r.y1 + dy };
+  };
+  const overlaps = (r: ReturnType<typeof placeTags>, a: { x: number; y: number }, b: { x: number; y: number }) =>
+    rectsOverlap(shifted(a, r.a, r.dyA), shifted(b, r.b, r.dyB));
+  const clipped = (p: { x: number; y: number }, side: ReturnType<typeof placeTags>["a"], dy = 0) => {
+    const r = shifted(p, side, dy);
+    return r.x0 < 0 || r.y0 < 0 || r.x1 > W || r.y1 > H;
+  };
+
+  it("keeps both defaults when far apart", () => {
+    const r = placeTags(W, H, { x: 100, y: 100 }, { x: 200, y: 100 }, true);
+    expect(r.a).toEqual({ h: "right", v: "up" });
+    expect(r.b).toEqual({ h: "right", v: "up" });
+  });
+  it("separates close cars (leader up-right, trailing down-left)", () => {
+    const a = { x: 225, y: 90 };
+    const b = { x: 249, y: 97 };
+    const r = placeTags(W, H, a, b, false);
+    expect(r.b).toEqual({ h: "right", v: "up" });
+    expect(r.a).toEqual({ h: "left", v: "down" });
+    expect(overlaps(r, a, b)).toBe(false);
+  });
+  it("separates close cars near the right edge without clipping", () => {
+    const a = { x: 310, y: 90 };
+    const b = { x: 326, y: 95 };
+    const r = placeTags(W, H, a, b, true);
+    expect(overlaps(r, a, b)).toBe(false);
+    expect(clipped(a, r.a)).toBe(false);
+    expect(clipped(b, r.b)).toBe(false);
+  });
+  it("separates close cars in the top-right corner without clipping", () => {
+    const a = { x: 315, y: 12 };
+    const b = { x: 328, y: 18 };
+    for (const lead of [true, false]) {
+      const r = placeTags(W, H, a, b, lead);
+      expect(overlaps(r, a, b)).toBe(false);
+      expect(clipped(a, r.a, r.dyA)).toBe(false);
+      expect(clipped(b, r.b, r.dyB)).toBe(false);
+    }
+  });
+});
+
+describe("placeTags edge flips", () => {
+  it("flips a lone tag down when an up tag would leave the top of a short box", () => {
+    // 36 px is needed above the car for an up tag; 32 px is not enough.
+    const r = placeTags(339, 170, { x: 100, y: 32 }, { x: 250, y: 120 }, true);
+    expect(r.a).toEqual({ h: "right", v: "down" });
+    expect(r.b).toEqual({ h: "right", v: "up" });
+  });
+  it("flips a lone tag left when it would leave the right edge", () => {
+    const r = placeTags(339, 170, { x: 300, y: 100 }, { x: 60, y: 100 }, true);
+    expect(r.a.h).toBe("left");
+    expect(r.b.h).toBe("right");
   });
 });
