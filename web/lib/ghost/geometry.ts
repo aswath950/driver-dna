@@ -166,3 +166,28 @@ export function smoothstep(x: number): number {
   const c = Math.max(0, Math.min(1, x));
   return c * c * (3 - 2 * c);
 }
+
+export type TagSide = { h: "left" | "right"; v: "up" | "down" };
+
+/**
+ * Where a car's code tag sits relative to the car dot. Default is up-right;
+ * `below` (close cars) prefers down-left. The side flips when the tag would
+ * cross the box edge. `xPct`/`yPct` are the car position as 0..100 of the box.
+ */
+export function tagPlacement(
+  xPct: number,
+  yPct: number,
+  below: boolean,
+  edgeX = 14,
+  edgeY = 18,
+): { side: TagSide; transform: string } {
+  let h: TagSide["h"] = below ? "left" : "right";
+  let v: TagSide["v"] = below ? "down" : "up";
+  if (h === "right" && xPct > 100 - edgeX) h = "left";
+  else if (h === "left" && xPct < edgeX) h = "right";
+  if (v === "up" && yPct < edgeY) v = "down";
+  else if (v === "down" && yPct > 100 - edgeY) v = "up";
+  const tx = h === "right" ? "22%" : "-120%";
+  const ty = v === "up" ? "-150%" : "40%";
+  return { side: { h, v }, transform: `translate(${tx}, ${ty})` };
+}

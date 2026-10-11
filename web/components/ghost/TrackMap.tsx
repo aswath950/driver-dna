@@ -8,6 +8,7 @@ import {
   pathFromPoints,
   projectTrack,
   subPath,
+  tagPlacement,
   type Box,
   type Fit,
 } from "@/lib/ghost/geometry";
@@ -193,11 +194,15 @@ export function TrackMap({
 
   const aAhead = fA >= fB;
   const close = Math.hypot(pA.x - pB.x, pA.y - pB.y) < CLOSE_UNITS * scale;
-  const tagStyle = (p: { x: number; y: number }, below: boolean) => ({
-    left: `${pct(p.x, vb.x, vb.w).toFixed(2)}%`,
-    top: `${pct(p.y, vb.y, vb.h).toFixed(2)}%`,
-    transform: below ? "translate(-120%, 40%)" : "translate(22%, -150%)",
-  });
+  const tagStyle = (p: { x: number; y: number }, below: boolean) => {
+    const left = pct(p.x, vb.x, vb.w);
+    const top = pct(p.y, vb.y, vb.h);
+    return {
+      left: `${left.toFixed(2)}%`,
+      top: `${top.toFixed(2)}%`,
+      transform: tagPlacement(left, top, below).transform,
+    };
+  };
 
   return (
     <div
