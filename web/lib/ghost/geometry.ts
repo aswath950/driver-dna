@@ -215,9 +215,13 @@ export function tagRect(p: { x: number; y: number }, side: TagSide, w = TAG_W, h
   return { x0, y0, x1: x0 + w, y1: y0 + h };
 }
 
-export function rectsOverlap(a: Rect, b: Rect): boolean {
-  return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+/** True when the rects overlap or come within `gap` px of each other. */
+export function rectsOverlap(a: Rect, b: Rect, gap = 0): boolean {
+  return a.x0 < b.x1 + gap && b.x0 < a.x1 + gap && a.y0 < b.y1 + gap && b.y0 < a.y1 + gap;
 }
+
+/** Clearance kept between the two tags; also absorbs TAG_W/TAG_H being estimates. */
+const TAG_GAP = 2;
 
 const inside = (r: Rect, boxW: number, boxH: number) => r.x0 >= 0 && r.y0 >= 0 && r.x1 <= boxW && r.y1 <= boxH;
 
@@ -247,7 +251,7 @@ export function placeTags(
   };
   let sa = flip(a, false);
   let sb = flip(b, false);
-  const hit = () => rectsOverlap(tagRect(a, sa), tagRect(b, sb));
+  const hit = () => rectsOverlap(tagRect(a, sa), tagRect(b, sb), TAG_GAP);
   if (hit()) {
     sa = flip(a, !aAhead);
     sb = flip(b, aAhead);
@@ -264,7 +268,7 @@ export function placeTags(
         if (!inside(tagRect(pt, c), boxW, boxH)) continue;
         const ra = tagRect(a, trail === "a" ? c : sa);
         const rb = tagRect(b, trail === "b" ? c : sb);
-        if (!rectsOverlap(ra, rb)) {
+        if (!rectsOverlap(ra, rb, TAG_GAP)) {
           if (trail === "a") sa = c;
           else sb = c;
           break;
@@ -279,8 +283,8 @@ export function placeTags(
     const trailIsA = !aAhead;
     const leadRect = tagRect(trailIsA ? b : a, trailIsA ? sb : sa);
     const trailRect = tagRect(trailIsA ? a : b, trailIsA ? sa : sb);
-    const down = leadRect.y1 + 2 - trailRect.y0;
-    const up = leadRect.y0 - 2 - trailRect.y1;
+    const down = leadRect.y1 + TAG_GAP - trailRect.y0;
+    const up = leadRect.y0 - TAG_GAP - trailRect.y1;
     const dy = trailRect.y1 + down <= boxH ? down : up;
     if (trailIsA) dyA = dy;
     else dyB = dy;
