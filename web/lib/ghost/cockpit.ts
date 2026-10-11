@@ -90,8 +90,8 @@ export const CHART = {
   thTop: 198,
   thBot: 248,
   /** Brake bands: [top, bottom] for A then B. */
-  bandA: [272, 282] as [number, number],
-  bandB: [286, 296] as [number, number],
+  bandA: [272, 284] as [number, number],
+  bandB: [288, 300] as [number, number],
   gpTop: 322,
   gpBot: 392,
   gz: 357,
