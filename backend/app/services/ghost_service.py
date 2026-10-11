@@ -3,9 +3,10 @@
 Builds the ``GET /sessions/{id}/ghost-lap`` payload (see
 ``docs/tickets/ghost-lap-2026-10.md``, "API contract"). Every per-lap channel is
 sampled on the shared 400-point lap-fraction grid of
-:func:`telemetry_compute.process_car_data`; ``t`` is its ``cumtime`` rescaled to
-the official lap time, so the replay inherits any alignment fix made to the
-shared compare helpers.
+:func:`telemetry_compute.process_laps`; ``t`` is the lap's ``cumtime``
+(0 to the official lap time). The two laps come from the compare service's
+paired fetch, so they are processed together and sector-anchored exactly like
+the compare endpoints.
 
 The circuit outline is returned in a single normalised SVG space (y down,
 ``max(width, height) == 1000``) with corner and sector marks already placed, so
@@ -14,7 +15,6 @@ the frontend only has to fit it into a view box.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import numpy as np
@@ -27,14 +27,12 @@ from app.db.models import Session as SessionRow
 from app.services import telemetry_compute as tc
 from app.services.compare_service import (
     _differentiate_colors,
-    _fetch_fastest_lap_data,
-    _fetch_laps_or_raise,
+    _fetch_comparable_laps,
     _load_circuit,
     _resolve_driver,
     _resolve_session_key,
 )
 from app.services.ghost_moments import detect_moments
-from src.openf1 import OpenF1Client
 
 N_MINI_SECTORS = 25
 TRACK_POINTS = 1000
@@ -231,57 +229,6 @@ def _title_name(full_name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def _load_pair(
-    db: AsyncSession,
-    *,
-    session_id: int,
-    session_key: int,
-    driver_a_id: int,
-    car_a: int,
-    driver_b_id: int,
-    car_b: int,
-) -> tuple[dict, dict]:
-    """Cache-first fastest-lap telemetry for both drivers.
-
-    Phase 1 reads ``car_telemetry`` only (no OpenF1 call). Phase 2 fetches
-    ``/laps`` once and fills whichever driver missed. Kept in one place so it can
-    be swapped when the time-delta alignment fix lands.
-    """
-    client = OpenF1Client(mode="historical")
-    data_a = await _fetch_fastest_lap_data(
-        db, session_id=session_id, driver_id=driver_a_id,
-        client=client, session_key=session_key,
-        driver_number=car_a, laps_df=None,
-    )
-    data_b = await _fetch_fastest_lap_data(
-        db, session_id=session_id, driver_id=driver_b_id,
-        client=client, session_key=session_key,
-        driver_number=car_b, laps_df=None,
-    )
-    if data_a is None or data_b is None:
-        laps_df = await asyncio.to_thread(
-            _fetch_laps_or_raise,
-            client, session_key=session_key, session_id=session_id,
-        )
-        if data_a is None:
-            data_a = await _fetch_fastest_lap_data(
-                db, session_id=session_id, driver_id=driver_a_id,
-                client=client, session_key=session_key,
-                driver_number=car_a, laps_df=laps_df,
-            )
-        if data_b is None:
-            data_b = await _fetch_fastest_lap_data(
-                db, session_id=session_id, driver_id=driver_b_id,
-                client=client, session_key=session_key,
-                driver_number=car_b, laps_df=laps_df,
-            )
-    if data_a is None or data_b is None:
-        raise UpstreamError(
-            f"OpenF1 returned no usable telemetry for session_key={session_key}"
-        )
-    return data_a, data_b
-
-
 async def _session_meta(db: AsyncSession, session_id: int) -> tuple[int, str, str]:
     row = (
         await db.execute(
@@ -390,10 +337,11 @@ async def build_ghost_lap_payload(
             "run `python -m app.etl seed-circuits` to seed circuit x/y"
         )
 
-    data_a, data_b = await _load_pair(
+    # Both laps are processed together so sector anchoring applies to both or neither.
+    data_a, data_b = await _fetch_comparable_laps(
         db, session_id=session_id, session_key=session_key,
-        driver_a_id=driver_a_id, car_a=car_a,
-        driver_b_id=driver_b_id, car_b=car_b,
+        drivers=[(driver_a_id, car_a), (driver_b_id, car_b)],
+        sector_fractions=circuit.sector_fractions,
     )
 
     year, event_name, session_type = await _session_meta(db, session_id)
