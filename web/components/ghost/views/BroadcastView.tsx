@@ -27,22 +27,27 @@ export function BroadcastView({ payload }: GhostViewProps) {
     <div className="flex flex-col gap-4">
       <section
         aria-label="Ghost lap replay"
-        className="relative border-2 border-[var(--f1-red)] bg-[#0c0c0c] shadow-[4px_4px_0_var(--f1-red)]"
+        className="flex flex-col gap-3 border-2 border-[var(--f1-red)] bg-[#0c0c0c] p-3 shadow-[4px_4px_0_var(--f1-red)] xl:flex-row xl:p-4"
         style={GRID_BG}
       >
-        <TrackMap
-          payload={payload}
-          viewW={1200}
-          viewH={620}
-          pad={46}
-          fA={s.fA}
-          fB={s.fB}
-          tau={clock.tau}
-          dominance="none"
-          ariaLabel={`Track map of ${payload.circuit_name} with both cars`}
-        />
-        <GapTower tower={model.tower} />
-        <LapTimeBox model={model} />
+        <div className="min-w-0 flex-1 xl:self-center">
+          <TrackMap
+            payload={payload}
+            viewW={1200}
+            viewH={620}
+            pad={46}
+            fA={s.fA}
+            fB={s.fB}
+            tau={clock.tau}
+            dominance="none"
+            ariaLabel={`Track map of ${payload.circuit_name} with both cars`}
+          />
+        </div>
+        {/* Beside the map at xl, below it otherwise, so the timing graphics never cover a car. */}
+        <div className="flex flex-col gap-3 lg:flex-row xl:w-[260px] xl:shrink-0 xl:flex-col xl:justify-between">
+          <GapTower tower={model.tower} />
+          <LapTimeBox model={model} />
+        </div>
       </section>
       <TransportBar clock={clock} duration={duration} markers={markers} idPrefix="broadcast" />
     </div>
