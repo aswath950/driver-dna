@@ -103,8 +103,8 @@ def test_fixture_golden_records():
     m = _run_fixture()
     assert len(m) == 4
     expected = [
-        ("opening", "Turns 1–2", "b", 0.15, "Speed at the line", 279, 290,
-         0.0, -0.036, 0.0, 0.1044, 0.0, 8.119),
+        ("opening", "Line to Turn 1", "b", 0.14, "Speed at the line", 279, 290,
+         0.0, -0.14, 0.0, 0.0676, 0.0, 4.863),
         ("gain", "Turns 3–5", "a", 0.157, "Minimum speed", 103, 104,
          0.082, 0.239, 0.1743, 0.2952, 12.692, 25.119),
         ("gain", "Turns 6–8", "a", 0.138, "Minimum speed", 220, 214,
@@ -180,15 +180,10 @@ def test_identical_laps_give_no_moments():
     )
 
 
-def test_no_corners_gives_opening_and_comeback_with_fallbacks():
+def test_no_corners_gives_only_comeback_with_fallback():
     m = _synthetic([(0, 0), (0.1, 0.2), (0.5, 0.3), (1, 0)])
-    assert [x["kind"] for x in m] == ["opening", "comeback"]
-    opening, comeback = m
-    assert opening["title"] == "Turn 1"
-    assert opening["gainer"] == "a"
-    assert opening["headline"] == "Alpha leads by 0.21s into Turn 1"
-    assert opening["end_fraction"] == 0.15
-    assert opening["stat_a"] == 200 and opening["stat_b"] == 190
+    assert [x["kind"] for x in m] == ["comeback"]
+    comeback = m[0]
     assert comeback["title"] == "the final sector to the line"
     assert comeback["gainer"] == "b"
     assert comeback["headline"] == "Beta claws back 0.30s from the final sector to the line"
@@ -196,14 +191,61 @@ def test_no_corners_gives_opening_and_comeback_with_fallbacks():
     assert comeback["end_fraction"] == 1.0
 
 
+def test_opening_spans_line_to_first_corner():
+    m = _synthetic([(0, 0), (0.1, 0.2), (1, 0.2)], corners=[_corner(1, 500.0)])
+    assert m[0]["kind"] == "opening"
+    opening = m[0]
+    assert opening["title"] == "Line to Turn 1"
+    assert opening["gainer"] == "a"
+    assert opening["headline"] == "Alpha leads by 0.20s into Turn 1"
+    assert opening["start_fraction"] == 0.0
+    assert opening["end_fraction"] == 0.1
+    assert opening["stat_a"] == 200 and opening["stat_b"] == 190
+
+
+def test_opening_uses_gap_at_turn_1_not_window_maximum():
+    # B leads by 0.10 s at Turn 1 (f=0.08); A is far ahead later in the first 15%.
+    m = _synthetic(
+        [(0, 0), (0.08, -0.10), (0.14, 0.30), (1, 0.30)],
+        corners=[_corner(1, 400.0)],
+    )
+    opening = m[0]
+    assert opening["kind"] == "opening"
+    assert opening["gainer"] == "b"
+    assert opening["headline"] == "Beta leads by 0.10s into Turn 1"
+    assert opening["gap_end"] == pytest.approx(-0.10, abs=1e-3)
+
+
+def test_first_zone_is_clipped_after_turn_1():
+    # Turn 1 at f=0.1 (zone 0.066..0.122). B leads by 0.20 s at the corner, then
+    # the gap swings to A +0.10 s by the end of the zone.
+    m = _synthetic(
+        [(0, 0), (0.1, -0.20), (0.122, 0.10), (1, 0.10)],
+        corners=[_corner(1, 500.0)],
+    )
+    assert [x["kind"] for x in m] == ["opening", "gain"]
+    opening, gain = m
+    assert opening["headline"] == "Beta leads by 0.20s into Turn 1"
+    assert gain["title"] == "Turn 1"
+    assert gain["gainer"] == "a"
+    assert gain["swing"] == pytest.approx(0.30, abs=0.011)
+    assert gain["start_fraction"] == opening["end_fraction"]
+
+
+def test_no_corners_gives_no_opening():
+    m = _synthetic([(0, 0), (0.1, 0.5), (1, 0.5)])
+    assert m == []
+
+
 def test_opening_threshold_is_exclusive():
+    corner = [_corner(1, 500.0)]
     flat = [(0, 0), (0.1, 0.05), (1, 0.05)]
-    assert _synthetic(flat) == []
+    assert _synthetic(flat, corners=corner) == []
     above = [(0, 0), (0.1, 0.0501), (1, 0.0501)]
-    assert [x["kind"] for x in _synthetic(above)] == ["opening"]
+    assert [x["kind"] for x in _synthetic(above, corners=corner)] == ["opening"]
     # A trailing B shows up as a B-led opening.
     below = [(0, 0), (0.1, -0.0501), (1, -0.0501)]
-    m = _synthetic(below)
+    m = _synthetic(below, corners=corner)
     assert m[0]["gainer"] == "b"
     assert m[0]["headline"].startswith("Beta leads by")
 
@@ -220,22 +262,25 @@ def test_overlapping_comeback_is_skipped():
         corners=[_corner(1, 600.0)],
         length=1000.0,
     )
-    assert [x["kind"] for x in m] == ["gain"]
-    assert m[0]["title"] == "Turn 1"
-    assert m[0]["gainer"] == "a"
-    assert m[0]["start_fraction"] == 0.43
-    assert m[0]["end_fraction"] == 0.71
+    # The opening (line to Turn 1 at f=0.6) clips the Turn 1 zone to start
+    # at 0.6; the comeback from the f=0.6 peak still overlaps that gain.
+    assert [x["kind"] for x in m] == ["opening", "gain"]
+    assert m[1]["title"] == "Turn 1"
+    assert m[1]["gainer"] == "b"
+    assert m[1]["start_fraction"] == 0.6
+    assert m[1]["end_fraction"] == 0.71
 
 
 def test_fill_up_to_four_and_max_moments():
-    distances = [1000.0, 2000.0, 3000.0, 4000.0, 4800.0]
-    pts = _staircase(distances, [0.10, 0.09, 0.08, 0.07, 0.06])
+    # Turn 1 sits on the flat start of the lap (gap 0), so there is no opening.
+    distances = [200.0, 1000.0, 2000.0, 3000.0, 4000.0, 4800.0]
+    pts = _staircase(distances, [0.0, 0.10, 0.09, 0.08, 0.07, 0.06])
     corners = [_corner(i + 1, m) for i, m in enumerate(distances)]
 
     m = _synthetic(pts, corners)
     assert [x["kind"] for x in m] == ["gain"] * 4
-    assert [x["title"] for x in m] == ["Turn 1", "Turn 2", "Turn 3", "Turn 4"]
-    assert m[0]["headline"] == "Alpha gains 0.10s through Turn 1"
+    assert [x["title"] for x in m] == ["Turn 2", "Turn 3", "Turn 4", "Turn 5"]
+    assert m[0]["headline"] == "Alpha gains 0.10s through Turn 2"
     assert all(x["stat_label"] == "Minimum speed" for x in m)
 
     assert len(_synthetic(pts, corners, max_moments=3)) == 3
@@ -244,8 +289,8 @@ def test_fill_up_to_four_and_max_moments():
 
 
 def test_fill_keeps_zones_non_overlapping_and_chronological():
-    distances = [1000.0, 2000.0, 3000.0, 4000.0, 4800.0]
-    pts = _staircase(distances, [0.06, 0.07, 0.08, 0.09, 0.10])
+    distances = [200.0, 1000.0, 2000.0, 3000.0, 4000.0, 4800.0]
+    pts = _staircase(distances, [0.0, 0.06, 0.07, 0.08, 0.09, 0.10])
     corners = [_corner(i + 1, m) for i, m in enumerate(distances)]
     m = _synthetic(pts, corners)
     assert len(m) == 4
@@ -253,15 +298,15 @@ def test_fill_keeps_zones_non_overlapping_and_chronological():
     assert starts == sorted(starts)
     for prev, nxt in zip(m, m[1:], strict=False):
         assert prev["end_fraction"] <= nxt["start_fraction"]
-    # The weakest zone (Turn 1, 0.06) is the one that falls off.
-    assert [x["title"] for x in m] == ["Turn 2", "Turn 3", "Turn 4", "Turn 5"]
+    # The weakest zone (Turn 2, 0.06) is the one that falls off.
+    assert [x["title"] for x in m] == ["Turn 3", "Turn 4", "Turn 5", "Turn 6"]
 
 
 def test_negative_change_credits_b():
-    pts = _staircase([2000.0], [-0.2])
-    m = _synthetic(pts, [_corner(1, 2000.0)])
+    pts = _staircase([200.0, 2000.0], [0.0, -0.2])
+    m = _synthetic(pts, [_corner(1, 200.0), _corner(2, 2000.0)])
     assert m[0]["gainer"] == "b"
-    assert m[0]["headline"] == "Beta gains 0.20s through Turn 1"
+    assert m[0]["headline"] == "Beta gains 0.20s through Turn 2"
 
 
 def test_zone_below_minimum_change_is_ignored():
@@ -273,7 +318,8 @@ def test_en_dash_labels_for_grouped_corners():
     # One corner group spanning three corners: the gap rises across it.
     pts = [(0, 0), ((2000 - 170) / 5000, 0), ((2400 + 110) / 5000, 0.2), (1, 0.2)]
     m = _synthetic(
-        pts, [_corner(4, 2000.0), _corner(5, 2200.0), _corner(6, 2400.0)]
+        pts,
+        [_corner(1, 200.0), _corner(4, 2000.0), _corner(5, 2200.0), _corner(6, 2400.0)],
     )
     assert len(m) == 1
     assert m[0]["title"] == "Turns 4–6"
@@ -291,19 +337,23 @@ def test_corners_further_apart_than_threshold_are_separate_zones():
         [(0, 0), (0.3, 0), (0.6, 0.3), (1, 0.3)],
         [_corner(1, 2000.0), _corner(2, 2260.0)],
     )
-    assert [x["title"] for x in near] == ["Turns 1–2"]
-    assert {x["title"] for x in far} <= {"Turn 1", "Turn 2"}
-    assert all("–" not in x["title"] for x in far)
+    near_gains = [x for x in near if x["kind"] == "gain"]
+    far_gains = [x for x in far if x["kind"] == "gain"]
+    assert [x["title"] for x in near_gains] == ["Turns 1–2"]
+    assert {x["title"] for x in far_gains} <= {"Turn 1", "Turn 2"}
+    assert all("–" not in x["title"] for x in far_gains)
 
 
 def test_lettered_corners():
     pts = [(0, 0), ((2000 - 170) / 5000, 0), ((2000 + 110) / 5000, 0.2), (1, 0.2)]
-    single = _synthetic(pts, [_corner(9, 2000.0, "a")])
+    single = _synthetic(pts, [_corner(8, 200.0), _corner(9, 2000.0, "a")])
     assert single[0]["title"] == "Turn 9a"
     assert single[0]["headline"] == "Alpha gains 0.20s through Turn 9a"
 
     pts2 = [(0, 0), ((2000 - 170) / 5000, 0), ((2100 + 110) / 5000, 0.2), (1, 0.2)]
-    grouped = _synthetic(pts2, [_corner(9, 2000.0, "a"), _corner(10, 2100.0, None)])
+    grouped = _synthetic(
+        pts2, [_corner(8, 200.0), _corner(9, 2000.0, "a"), _corner(10, 2100.0, None)]
+    )
     assert grouped[0]["title"] == "Turns 9a–10"
 
 
