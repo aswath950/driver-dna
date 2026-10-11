@@ -25,7 +25,7 @@ import { useReplayClock } from "../useReplayClock";
 const VIEW_W = 960;
 const VIEW_H = 480;
 const PAD = 40;
-const ZOOM_MARGIN = 150;
+const ZOOM_MARGIN = 75;
 const FULL = { x: 0, y: 0, w: VIEW_W, h: VIEW_H };
 const CHIP = "border border-white/20 bg-[rgba(17,17,17,0.94)]";
 
@@ -74,6 +74,20 @@ export function StoryView({ payload, sessionLabel }: GhostViewProps) {
         ]
       : undefined;
 
+  const chips = (capCls: string, gapCls: string) => (
+    <>
+      <div className={`${CHIP} ${capCls} px-2.5 py-1.5 text-xs font-bold uppercase tracking-[0.1em]`}>
+        {active >= 0 ? `Moment ${active + 1} of ${moments.length} · ${moments[active].title}` : "Full lap"}
+      </div>
+      <div className={`${CHIP} ${gapCls} flex items-baseline gap-2 px-2.5 py-1.5`}>
+        <span className="text-xs font-bold tracking-[0.08em]" style={{ color: leader.color }}>
+          {leader.code}
+        </span>
+        <span className="text-lg font-bold tabular-nums">+{Math.abs(s.gapSigned).toFixed(3)}</span>
+      </div>
+    </>
+  );
+
   const goTo = (i: number) => {
     clock.seek(Math.max(0, moments[i].t_enter - 1.5));
     clock.play();
@@ -95,6 +109,9 @@ export function StoryView({ payload, sessionLabel }: GhostViewProps) {
           aria-label="Lap map"
           className="flex min-w-0 flex-[3_1_560px] flex-col self-start border-2 border-[var(--f1-red)] bg-[#0c0c0c] shadow-[4px_4px_0_var(--f1-red)]"
         >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pt-2.5 sm:hidden">
+            {chips("", "")}
+          </div>
           <TrackMap
             payload={payload}
             viewW={VIEW_W}
@@ -109,16 +126,8 @@ export function StoryView({ payload, sessionLabel }: GhostViewProps) {
             highlights={highlights}
             ariaLabel={`Track map of ${payload.circuit_name} that zooms into each key moment`}
           >
-            <div
-              className={`${CHIP} absolute left-3 top-3 max-w-[55%] px-2.5 py-1.5 text-xs font-bold uppercase tracking-[0.1em]`}
-            >
-              {active >= 0 ? `Moment ${active + 1} of ${moments.length} · ${moments[active].title}` : "Full lap"}
-            </div>
-            <div className={`${CHIP} absolute right-3 top-3 flex items-baseline gap-2 px-2.5 py-1.5`}>
-              <span className="text-xs font-bold tracking-[0.08em]" style={{ color: leader.color }}>
-                {leader.code}
-              </span>
-              <span className="text-lg font-bold tabular-nums">+{Math.abs(s.gapSigned).toFixed(3)}</span>
+            <div className="hidden sm:block">
+              {chips("absolute left-3 top-3 max-w-[55%]", "absolute right-3 top-3")}
             </div>
           </TrackMap>
           <GapStrip geo={stripGeo} a={a} b={b} fLead={s.fLead} gap={s.gapSigned} />
