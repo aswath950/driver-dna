@@ -35,6 +35,7 @@ Findings:
 |---|---|---|---|
 | CV-1 | Done | `fix/circuit-venues` | 9e0f447 |
 | CV-2 | Done | `fix/ghost-no-corner-moments` | 8413923 |
+| CV-3 | Open | `feat/ghost-detected-corners` | |
 
 ## CV-1: Resolve circuits by venue; add the Madring and Kuala Lumpur
 
@@ -192,3 +193,56 @@ Fix, web only:
 - **Leave everything else alone.** No backend change, and no other copy changes.
 
 Gates: `npm test`, `npm run lint`, and `npx tsc --noEmit` in the worktree.
+
+## CV-3: Story moments from speed-detected corners when a circuit has no corner map
+
+The Madring and Kuala Lumpur have no official corners and no `length_km` until MultiViewer publishes them, so the ghost Story shows no moments. Detect corners from speed instead, take the lap length from the outline, and label moments by distance. Detected corners have no official turn numbers, so never write "Turn N" for them.
+
+### Backend: `ghost_service.build_ghost_lap_payload`
+
+Choose a corner source:
+
+- **`official`:** `circuit.corners` is non-empty and `circuit.length_km` is set. This is today's path, unchanged: the same moments and the same track corner marks. The AUS fixture must stay byte-identical.
+- **`detected`:** every other case.
+  - **Lap length:** `circuit.length_km * 1000` if it is set. Otherwise use the outline perimeter: a new pure helper `outline_length_m(x, y)` sums the segment lengths of the circuit's x/y and divides by 10, since FastF1 units are 1/10 m. Round to 0.1 m. It gives about 5347 m for the Madring and 5490 m for Kuala Lumpur.
+  - **Corners:** run `corner_compute.detect_corners_from_speed` on the element-wise mean of both drivers' cleaned speed traces (`ch_a["speed_raw"]`, `ch_b["speed_raw"]`, both on the 400-point grid). Using the mean means swapping A and B gives the same corners. Map each detected corner to `{"number": i + 1, "letter": "", "distance_m": apex_frac * lap_length_m}`.
+  - Call `detect_moments(..., corner_labels="distance")`.
+  - The track geometry keeps official corners only. Pass `corners=None`, so detected corners never appear on the map or the lap-distance chart.
+- **`none`:** detection found no corners, or there is no usable lap length.
+
+Payload and schema changes:
+
+- Add `"corner_source": "official" | "detected" | "none"` to the payload and to `GhostLapPayload` in `api/v1/schemas/analytics.py`, as a `Literal`.
+- `lap_length_m` is the length actually used, so the web's metres interval also works on these circuits.
+
+### Backend: `ghost_moments.detect_moments`
+
+- Add `corner_labels: Literal["turns", "distance"] = "turns"`. In `"turns"` mode the output stays byte-identical to today.
+- **`"distance"` copy.** `{km}` is the corner's distance in km, one decimal, e.g. "1.2". If a span's first and last corners round to the same km, use the single-km form.
+  - **Zone title:** "Corner at 1.2 km" for one corner, "Corners at 1.2–1.8 km" for several. Use an en dash (`_EN_DASH`).
+  - **Zone phrase in headlines:** "the corner at 1.2 km" or "the corners at 1.2–1.8 km". A gain headline reads "{name} gains {x}s through the corners at 1.2–1.8 km".
+  - **Opening:** title "Line to the first corner"; headline "{name} leads by {v}s into the first corner".
+  - **Comeback:** title "{km} km to the line"; headline "{name} claws back {x}s from {km} km to the line". Here `{km}` is the lap distance at the peak, `f_peak * L`.
+- Add a short note on the two label modes to the module docstring.
+
+### Web
+
+- **`lib/ghost/types.ts`:** add `corner_source: "official" | "detected" | "none"` to `GhostLapPayload`, and set `"official"` in `lib/ghost/fixtures.ts`.
+- **`StoryView`:**
+  - Pass `hasCornerMap={payload.corner_source !== "none"}`, replacing the `track.corners.length` check from CV-2.
+  - When `corner_source === "detected"`, show a short caption by the Story subtitle: "Corners detected from speed: no official corner map for this circuit yet".
+  - Put that string in a pure helper in `lib/ghost/story.ts`, e.g. `cornerSourceNote(source): string | null`, with a vitest test.
+- No other view changes.
+
+### Tests
+
+- **`test_ghost_moments.py`:** unit tests for distance mode, covering the opening, a single-corner gain, a span gain, the km collapse and the comeback. The existing fixture test guards turns mode.
+- **`test_ghost_service.py`:** `outline_length_m` against a shape with a known perimeter, the detected-corner mapping, and A/B symmetry (the same corner distances when the drivers are swapped).
+- **`test_v1_ghost_lap.py`:**
+  - A circuit with `corners` and `length_km` NULL returns `corner_source == "detected"`, `track.corners == []`, and `lap_length_m` equal to the outline perimeter. Any moments use km labels and never "Turn".
+  - Existing payloads report `"official"`.
+
+Gates:
+
+- backend `pytest` and `ruff check`
+- web `vitest`, `npm run lint` and `npx tsc --noEmit`
