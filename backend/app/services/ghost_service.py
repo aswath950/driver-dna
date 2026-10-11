@@ -32,6 +32,7 @@ from app.services.compare_service import (
     _resolve_driver,
     _resolve_session_key,
 )
+from app.services.corner_compute import detect_corners_from_speed
 from app.services.ghost_moments import detect_moments
 
 N_MINI_SECTORS = 25
@@ -43,6 +44,35 @@ TARGET_ASPECT = 1.9
 # ---------------------------------------------------------------------------
 # Pure helpers
 # ---------------------------------------------------------------------------
+
+
+def outline_length_m(x: Any, y: Any) -> float | None:
+    """Perimeter of the circuit outline in metres (FastF1 x/y are 1/10 m).
+
+    Sums the segment lengths as stored, rounded to 0.1 m; ``None`` when the
+    outline has fewer than two matching points or no length.
+    """
+    xs = np.asarray(x, dtype=float)
+    ys = np.asarray(y, dtype=float)
+    if len(xs) < 2 or len(xs) != len(ys):
+        return None
+    total = float(np.hypot(np.diff(xs), np.diff(ys)).sum()) / 10.0
+    if not np.isfinite(total) or total <= 0:
+        return None
+    return round(total, 1)
+
+
+def detected_corners(speed_a: Any, speed_b: Any, lap_length_m: float) -> list[dict]:
+    """Corners detected from the mean of two speed traces, as distance marks.
+
+    The mean makes the result independent of driver order. Detected corners
+    carry no official number; ``number`` is just their 1-based order.
+    """
+    mean = (np.asarray(speed_a, dtype=float) + np.asarray(speed_b, dtype=float)) / 2.0
+    return [
+        {"number": i + 1, "letter": "", "distance_m": float(c["apex_frac"]) * lap_length_m}
+        for i, c in enumerate(detect_corners_from_speed(mean))
+    ]
 
 
 def _fill_nearest(values: Any) -> np.ndarray:
@@ -345,13 +375,17 @@ async def build_ghost_lap_payload(
     )
 
     year, event_name, session_type = await _session_meta(db, session_id)
-    lap_length_m = float(circuit.length_km) * 1000.0 if circuit.length_km else None
+    official = bool(circuit.corners) and bool(circuit.length_km)
+    if circuit.length_km:
+        lap_length_m = float(circuit.length_km) * 1000.0
+    else:
+        lap_length_m = outline_length_m(circuit.x, circuit.y)
     sector_fractions = [float(circuit.sector_fractions[0]), float(circuit.sector_fractions[1])]
 
     try:
         track = build_track_geometry(
             circuit.x, circuit.y,
-            corners=circuit.corners,
+            corners=circuit.corners if official else None,
             lap_length_m=lap_length_m,
             sector_fractions=sector_fractions,
         )
@@ -390,17 +424,34 @@ async def build_ghost_lap_payload(
             "rpm_max": ch["rpm_max"],
         })
 
-    moments = (
-        detect_moments(
+    if official:
+        corner_source = "official"
+        moments = detect_moments(
             t_a=ch_a["t_raw"], t_b=ch_b["t_raw"],
             speed_a=ch_a["speed_raw"], speed_b=ch_b["speed_raw"],
-            corners=circuit.corners or [],
+            corners=circuit.corners,
             lap_length_m=lap_length_m,
             name_a=drivers[0]["last_name"], name_b=drivers[1]["last_name"],
         )
-        if lap_length_m
-        else []
-    )
+    else:
+        found = (
+            detected_corners(ch_a["speed_raw"], ch_b["speed_raw"], lap_length_m)
+            if lap_length_m
+            else []
+        )
+        corner_source = "detected" if found else "none"
+        moments = (
+            detect_moments(
+                t_a=ch_a["t_raw"], t_b=ch_b["t_raw"],
+                speed_a=ch_a["speed_raw"], speed_b=ch_b["speed_raw"],
+                corners=found,
+                lap_length_m=lap_length_m,
+                name_a=drivers[0]["last_name"], name_b=drivers[1]["last_name"],
+                corner_labels="distance",
+            )
+            if found
+            else []
+        )
 
     return {
         "session_id": session_id,
@@ -410,6 +461,7 @@ async def build_ghost_lap_payload(
         "circuit_name": circuit.name,
         "n_points": tc.N_POINTS,
         "lap_length_m": lap_length_m,
+        "corner_source": corner_source,
         "sector_fractions": sector_fractions,
         "driver_a": drivers[0],
         "driver_b": drivers[1],
