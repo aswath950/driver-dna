@@ -115,15 +115,43 @@ def test_process_car_data_dedup_eliminates_zero_speed_spike() -> None:
     assert (diffs >= -1e-9).all(), "cumtime must be monotonically non-decreasing"
 
 
-def test_process_car_data_clips_to_lap_end() -> None:
-    """Samples past lap_end must be dropped so dist/cumtime stay faithful."""
+def test_process_car_data_samples_past_lap_end_only_set_finish_speed() -> None:
+    """Samples after lap_start + lap_duration (the fetch buffer, or the next
+    lap) only set the speed on the finish line: the first of them is used to
+    interpolate it and the rest change nothing."""
     car = _synthetic_car_data(n_samples=300, dt_sec=0.27)
-    # lap_end at ~the midpoint of the synthetic samples
-    lap_end = car["date"].iloc[150]
-    out = tc.process_car_data(car, lap_duration=40.0, lap_end=lap_end)
+    lap_start = car["date"].iloc[0]
+    # 40 s ends between samples 148 (39.96 s) and 149 (40.23 s).
+    out = tc.process_car_data(car, lap_duration=40.0, lap_start=lap_start)
     assert out is not None
-    # cumtime anchored to lap_duration regardless of clipping
-    assert out["cumtime"][-1] == pytest.approx(40.0, rel=1e-6)
+    assert out["cumtime"][0] == pytest.approx(0.0, abs=1e-12)
+    assert out["cumtime"][-1] == pytest.approx(40.0, abs=1e-12)
+
+    tail = car.copy()
+    tail.loc[150:, "speed"] = 0.0
+    same = tc.process_car_data(tail, lap_duration=40.0, lap_start=lap_start)
+    assert same is not None
+    for key in ("cumtime", "speed", "throttle"):
+        np.testing.assert_allclose(same[key], out[key], atol=1e-12, err_msg=key)
+
+    tail.loc[149, "speed"] = 0.0
+    changed = tc.process_car_data(tail, lap_duration=40.0, lap_start=lap_start)
+    assert changed is not None
+    assert not np.allclose(changed["cumtime"], out["cumtime"])
+
+
+def test_process_car_data_times_from_lap_start() -> None:
+    """Time runs from the timing line at lap_start, not from the first sample,
+    which is up to one sample interval later."""
+    car = _synthetic_car_data(n_samples=300, dt_sec=0.27)
+    lap_start = car["date"].iloc[0] - pd.Timedelta(seconds=0.2)
+    out = tc.process_car_data(car, lap_duration=40.0, lap_start=lap_start)
+    assert out is not None
+    first = np.flatnonzero(out["cumtime"] >= 0.2)[0]
+    # The first sample is 0.2 s into the lap, so cumtime reaches 0.2 s a few
+    # grid points in, at the distance covered in those 0.2 s.
+    assert 0 < first < 10
+    assert out["cumtime"][-1] == pytest.approx(40.0, abs=1e-12)
 
 
 def test_process_car_data_returns_none_on_too_few_samples() -> None:
@@ -136,9 +164,10 @@ def test_compute_sector_times_partitions_cumtime() -> None:
     splits = tc.compute_sector_times(cumtime, [0.3, 0.7])
     assert splits is not None
     s1, s2, s3 = splits
-    # cumtime is linear, so sectors are proportional to fraction widths
+    # cumtime is linear, so sectors are proportional to fraction widths; it is
+    # read at the exact fractions, between grid points.
     assert s1 + s2 + s3 == pytest.approx(90.0, rel=1e-6)
-    assert s1 == pytest.approx(90.0 * round(0.3 * (tc.N_POINTS - 1)) / (tc.N_POINTS - 1), rel=1e-6)
+    assert (s1, s2, s3) == pytest.approx((27.0, 36.0, 27.0), rel=1e-9)
 
 
 # ---------------------------------------------------------------------------
@@ -215,10 +244,10 @@ def test_parity_with_src_viz_fetch_fastest_lap_all() -> None:
 
     assert viz_out is not None
 
-    # Replicate src/viz's clipping: ts_end = lap_start + lap_duration
-    lap_end = lap_start + pd.Timedelta(seconds=lap_duration)
+    # src/viz times the lap from its date_start (the only lap, so no
+    # neighbour refines it), as the backend does.
     tc_out = tc.process_car_data(
-        car.copy(), lap_duration=lap_duration, lap_end=lap_end, lap_number=5,
+        car.copy(), lap_duration=lap_duration, lap_start=lap_start, lap_number=5,
     )
     assert tc_out is not None
 

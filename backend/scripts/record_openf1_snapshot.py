@@ -7,7 +7,9 @@ snapshot" when that happens), then commit the updated fixture.
     cd backend && .venv/bin/python scripts/record_openf1_snapshot.py
 
 It drives a real OpenF1Client through exactly the calls ``hydrate_session``
-makes for a full weekend, capturing every response via a requests hook.
+makes for a full weekend, capturing every response via a requests hook, plus
+the car_data the compare service fetches for ``SNAPSHOT_CAR_DATA_LAPS``.
+``--car-data-only`` records just that car_data into the existing snapshot.
 OpenF1 refuses all unauthenticated requests while an F1 session is live; the
 script says so and exits non-zero — run it again once the session is over.
 """
@@ -26,12 +28,15 @@ import requests  # noqa: E402
 
 import app  # noqa: E402,F401  — puts the shared src/ library on sys.path
 from app.etl.hydrate_session import _CLASSIFIED_TYPES, _to_session_type  # noqa: E402
+from app.services.telemetry_compute import car_data_window  # noqa: E402
 from src.openf1 import OpenF1AuthError, OpenF1Client, OpenF1UnavailableError  # noqa: E402
 from tests.openf1_snapshot import (  # noqa: E402
+    SNAPSHOT_CAR_DATA_LAPS,
     SNAPSHOT_GRAND_PRIX,
     SNAPSHOT_PATH,
     SNAPSHOT_YEAR,
     canonical_key,
+    load_snapshot,
     save_snapshot,
     snapshot_digest,
 )
@@ -56,11 +61,44 @@ class _Recorder:
         return resp
 
 
-def record(year: int, grand_prix: str, delay_s: float) -> dict[str, Any]:
+def _record_car_data(client: OpenF1Client, recorded: dict[str, Any]) -> None:
+    """Fetch each SNAPSHOT_CAR_DATA_LAPS lap's car_data the way the compare
+    service does, with the lap's start and duration from the recorded /laps."""
+    for session_key, driver_number, lap_number in SNAPSHOT_CAR_DATA_LAPS:
+        laps = recorded.get(canonical_key(f"laps?session_key={session_key}"), [])
+        lap = next(
+            (lap for lap in laps
+             if lap["driver_number"] == driver_number and lap["lap_number"] == lap_number),
+            None,
+        )
+        if lap is None or lap.get("date_start") is None or lap.get("lap_duration") is None:
+            raise SystemExit(
+                f"no timed lap {lap_number} for driver {driver_number} in the recorded "
+                f"laps of session {session_key}"
+            )
+        print(f"  car_data session {session_key} driver {driver_number} lap {lap_number}", flush=True)
+        date_gte, date_lte = car_data_window(lap["date_start"], float(lap["lap_duration"]))
+        client.get_car_data(
+            session_key=session_key,
+            driver_number=driver_number,
+            date_gte=date_gte.isoformat(),
+            date_lte=date_lte.isoformat(),
+        )
+
+
+def record(
+    year: int, grand_prix: str, delay_s: float, *, car_data_into: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Record the whole weekend, or with ``car_data_into`` (an existing
+    snapshot's responses) only the car_data, added to a copy of it."""
     recorder = _Recorder(delay_s)
     client = OpenF1Client(strict=True)
     client._session.hooks["response"].append(recorder.hook)
     try:
+        if car_data_into is not None:
+            recorder.responses = dict(car_data_into)
+            _record_car_data(client, recorder.responses)
+            return recorder.responses
         sessions = client.get_sessions(year, grand_prix)
         if sessions.empty:
             raise SystemExit(f"OpenF1 has no sessions for {grand_prix!r} {year}.")
@@ -76,6 +114,7 @@ def record(year: int, grand_prix: str, delay_s: float) -> dict[str, Any]:
             client.get_position(sk)
             if stype in _CLASSIFIED_TYPES:
                 client.get_session_result(sk)
+        _record_car_data(client, recorder.responses)
     except OpenF1AuthError:
         if "Live F1 session" in recorder.last_error_body:
             raise SystemExit(
@@ -95,10 +134,17 @@ def main() -> None:
     parser.add_argument("--gp", default=SNAPSHOT_GRAND_PRIX)
     parser.add_argument("--out", type=Path, default=SNAPSHOT_PATH)
     parser.add_argument("--delay", type=float, default=2.5, help="seconds between requests")
+    parser.add_argument(
+        "--car-data-only", action="store_true",
+        help="record only SNAPSHOT_CAR_DATA_LAPS car_data into the existing snapshot",
+    )
     args = parser.parse_args()
 
     print(f"Recording OpenF1 responses for {args.gp} {args.year} ...", flush=True)
-    responses = record(args.year, args.gp, args.delay)
+    responses = record(
+        args.year, args.gp, args.delay,
+        car_data_into=load_snapshot(args.out) if args.car_data_only else None,
+    )
     save_snapshot(responses, year=args.year, grand_prix=args.gp, path=args.out)
     size_kb = args.out.stat().st_size / 1024
     print(
