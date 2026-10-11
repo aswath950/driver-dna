@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect } from "react";
+import Link from "next/link";
 import { Card } from "@/components/ui/Card";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
 import { apiClient, type SectorTimesPayload } from "@/lib/api-client";
@@ -145,6 +146,15 @@ export function TelemetryCompare({ sessionId, drivers }: Props) {
             ))}
           </select>
         </div>
+
+        {driverAId > 0 && driverBId > 0 && (
+          <Link
+            href={`/race/${sessionId}/ghost?a=${driverAId}&b=${driverBId}`}
+            className="inline-flex min-h-[44px] items-center border-2 border-white/40 bg-transparent px-4 py-2 font-semibold text-white shadow-[3px_3px_0_var(--f1-red)] transition-shadow hover:border-white"
+          >
+            Ghost lap replay →
+          </Link>
+        )}
       </div>
 
       {/* Cache status banner */}

@@ -144,3 +144,99 @@ class CornerPerformancePayload(ORMModel):
     track_map_figure: str              # Plotly JSON
     straight_map_figure: str           # Plotly JSON
     hybrid_map_figure: str             # Plotly JSON
+
+
+# --- Ghost lap replay ----------------------------------------------------------
+
+
+class GhostDriver(ORMModel):
+    driver_id: int
+    code: str
+    full_name: str
+    last_name: str
+    team_name: str | None = None
+    color: str
+    car_number: int
+    lap_number: int | None = None
+    lap_time: float
+    sector_times: tuple[float, float, float] | None = None
+    t: list[float]
+    speed: list[float]
+    throttle: list[int]
+    brake: list[int]
+    gear: list[int]
+    rpm: list[int]
+    rpm_max: int
+
+
+class GhostMiniSector(ORMModel):
+    index: int
+    start: float
+    end: float
+    winner: Literal["a", "b"]
+    margin: float
+
+
+class GhostCorner(ORMModel):
+    number: int
+    letter: str
+    label: str
+    fraction: float
+    x: float
+    y: float
+    nx: float
+    ny: float
+
+
+class GhostSectorMark(ORMModel):
+    label: Literal["S1", "S2", "S3"]
+    fraction: float
+    x: float
+    y: float
+    nx: float
+    ny: float
+    tx: float
+    ty: float
+
+
+class GhostTrack(ORMModel):
+    width: float
+    height: float
+    x: list[float]
+    y: list[float]
+    corners: list[GhostCorner]
+    sectors: list[GhostSectorMark]
+
+
+class GhostMoment(ORMModel):
+    kind: Literal["opening", "gain", "comeback"]
+    title: str
+    headline: str
+    gainer: Literal["a", "b"]
+    swing: float
+    stat_label: str
+    stat_a: int
+    stat_b: int
+    gap_start: float
+    gap_end: float
+    start_fraction: float
+    end_fraction: float
+    t_enter: float
+    t_exit: float
+
+
+class GhostLapPayload(ORMModel):
+    session_id: int
+    year: int
+    event_name: str
+    session_type: str
+    circuit_name: str
+    n_points: int
+    lap_length_m: float | None = None
+    sector_fractions: tuple[float, float]
+    driver_a: GhostDriver
+    driver_b: GhostDriver
+    gap: list[float]
+    mini_sectors: list[GhostMiniSector]
+    track: GhostTrack
+    moments: list[GhostMoment]
