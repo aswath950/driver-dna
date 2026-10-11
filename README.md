@@ -916,14 +916,24 @@ python -m app.etl hydrate --year 2024 --gp "Monaco Grand Prix" --dry-run
 python -m app.etl refresh-stats --season 2024
 python -m app.etl refresh-stats --all-seasons
 
-# Seed circuit track-map geometry (x/y coordinate arrays) from data/circuits.json
+# Seed circuit track-map geometry (x/y coordinate arrays) from data/circuits.json.
+# Sessions match a circuit by OpenF1 `circuit_key` (the venue), not by GP name: the
+# 2026 "Spanish Grand Prix" is the Madring in Madrid, not Barcelona. Each entry
+# carries `circuit_key` and `locations` (the F1 location spellings for the venue);
+# the GP name is only a fallback when a session has no key. New venues are keyed
+# by OpenF1's `circuit_short_name` (e.g. "Madring", "Kuala Lumpur") and added via
+# EXTRA_VENUES in src/generate_circuits.py.
 python -m app.etl seed-circuits
 python -m app.etl seed-circuits --path /custom/path/circuits.json  # optional override
 
 # Seed authoritative corner positions (FastF1 turn numbers + distance from S/F line)
 # Required for the corner-performance feature; run once after seeding circuits.
-# Resolves FastF1 weekends by event-name match against the season schedule,
-# trying each circuit's most recent completed event first. `hydrate` also
+# Resolves FastF1 weekends against the season schedule by the circuit's
+# `locations` (falling back to event name for circuits without any), trying each
+# circuit's most recent completed event first. MultiViewer, FastF1's corner source,
+# may lag for new venues (it has nothing yet for the Madring or Kuala Lumpur); until
+# it publishes them their corners stay empty and the app falls back to speed-based
+# corner detection, and each hydrate of the venue retries. `hydrate` also
 # auto-seeds corners for its event's circuit when missing, so newly
 # downloaded GPs get corner data without re-running the batch.
 python -m app.etl seed-circuit-corners            # per-circuit year resolution

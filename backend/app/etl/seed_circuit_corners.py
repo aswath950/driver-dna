@@ -8,9 +8,12 @@ fractions are normalised consistently at runtime.
 
 FastF1 sessions are addressed by *sequential* round number, but hydrated
 events store the OpenF1 ``meeting_key`` in ``events.round`` — the two never
-match.  The round is therefore resolved by exact case-insensitive name match
-between the DB event name and FastF1's event schedule (the same name-based
-join the web client uses for the GP dropdown).
+match.  The round is therefore resolved against FastF1's event schedule.  A GP
+name no longer identifies a venue (the 2026 "Spanish Grand Prix" is the Madring
+in Madrid, Barcelona's race is the "Barcelona Grand Prix"), so circuits that
+carry ``locations`` in ``data/circuits.json`` match schedule rows on ``Location``
+and ignore the event name.  Circuits without ``locations`` (the "Unknown"
+sentinel, test rows) keep the exact case-insensitive event-name match.
 
 Candidate (year, event_name) pairs come from each circuit's own events,
 newest first, so a circuit that only hosts a 2026 event is still reachable.
@@ -32,7 +35,7 @@ import logging
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import fastf1
 import pandas as pd
@@ -41,8 +44,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.models import Circuit, Event, Season
-from app.etl.circuit_aliases import canonical_circuit_name
 from app.etl.upserts import upsert_one
+from src.circuit_venues import canonical_circuit_name, circuit_locations, load_circuits
 
 logger = logging.getLogger(__name__)
 
@@ -119,11 +122,18 @@ def _fetch_circuit_info(year: int, round_num: int) -> tuple[list[dict], float | 
         return None
 
 
-def _get_schedule_map(
+class _ScheduleRow(NamedTuple):
+    name: str  # EventName, lowercased
+    location: str  # Location, casefolded ("" when the schedule has none)
+    round_num: int
+    event_date: pd.Timestamp | None
+
+
+def _get_schedule(
     year: int,
-    cache: dict[int, dict[str, tuple[int, pd.Timestamp | None]] | None],
-) -> dict[str, tuple[int, pd.Timestamp | None]] | None:
-    """Return {event_name_lower: (round_number, event_date)} for a season.
+    cache: dict[int, list[_ScheduleRow] | None],
+) -> list[_ScheduleRow] | None:
+    """Return the season's schedule rows, in round order.
 
     Loaded at most once per year via ``cache``; None is cached on failure so
     a bad year isn't re-fetched for every circuit.
@@ -132,20 +142,50 @@ def _get_schedule_map(
         return cache[year]
     try:
         schedule = fastf1.get_event_schedule(year, include_testing=False)
-        mapping: dict[str, tuple[int, pd.Timestamp | None]] = {}
+        rows: list[_ScheduleRow] = []
         for _, row in schedule.iterrows():
             event_date = row.get("EventDate")
             if pd.isna(event_date):
                 event_date = None
-            mapping[str(row["EventName"]).strip().lower()] = (
-                int(row["RoundNumber"]),
-                event_date,
+            location = row.get("Location")
+            rows.append(
+                _ScheduleRow(
+                    name=str(row["EventName"]).strip().lower(),
+                    location="" if pd.isna(location) else str(location).strip().casefold(),
+                    round_num=int(row["RoundNumber"]),
+                    event_date=event_date,
+                )
             )
-        cache[year] = mapping
+        rows.sort(key=lambda r: r.round_num)
+        cache[year] = rows
     except Exception as exc:
         logger.warning("FastF1 schedule fetch failed year=%d: %s", year, exc)
         cache[year] = None
     return cache[year]
+
+
+def _match_schedule_row(
+    schedule: list[_ScheduleRow],
+    event_name: str,
+    locations: frozenset[str],
+) -> _ScheduleRow | None:
+    """Pick the schedule row for one candidate event.
+
+    With ``locations`` the venue is matched on Location and the event name is
+    ignored, except to break ties when several rows share a location in one
+    year: prefer the row named like the candidate, else the earliest round.
+    Without ``locations`` it is an exact case-insensitive event-name match,
+    after normalising OpenF1 aliases (e.g. "Barcelona Grand Prix" → "Spanish
+    Grand Prix").
+    """
+    lookup_name = (canonical_circuit_name(event_name) or event_name).strip().lower()
+    if not locations:
+        return next((r for r in schedule if r.name == lookup_name), None)
+    at_venue = [r for r in schedule if r.location in locations]
+    if not at_venue:
+        return None
+    names = {event_name.strip().lower(), lookup_name}
+    return next((r for r in at_venue if r.name in names), at_venue[0])
 
 
 def _enable_cache() -> None:
@@ -205,31 +245,29 @@ def _store_circuit_corners(
 
 def _resolve_and_fetch(
     candidates: list[tuple[int, str]],
-    schedule_cache: dict[int, dict[str, tuple[int, pd.Timestamp | None]] | None],
+    schedule_cache: dict[int, list[_ScheduleRow] | None],
+    locations: frozenset[str] = frozenset(),
 ) -> tuple[int, list[dict], float | None] | None:
     """Try candidates in order; return (year, corners, total_m) for the first hit.
 
-    A candidate is skipped when its year's schedule is unavailable, the event
-    name has no exact match in that schedule, the event hasn't happened yet,
-    or FastF1 fails to serve the circuit info.
+    A candidate is skipped when its year's schedule is unavailable, the schedule
+    has no row for the circuit's ``locations`` (or, without locations, for the
+    event name), the event hasn't happened yet, or FastF1 fails to serve the
+    circuit info.
     """
     now = pd.Timestamp.now()
     for year, event_name in candidates:
-        schedule = _get_schedule_map(year, schedule_cache)
+        schedule = _get_schedule(year, schedule_cache)
         if schedule is None:
             continue
-        # OpenF1 event names can differ from FastF1's canonical schedule name
-        # (e.g. "Barcelona Grand Prix" → "Spanish Grand Prix"); normalise before
-        # matching so aliased weekends still resolve.
-        lookup_name = canonical_circuit_name(event_name) or event_name
-        match = schedule.get(lookup_name.strip().lower())
+        match = _match_schedule_row(schedule, event_name, locations)
         if match is None:
             logger.info(
-                "No schedule match for event=%r (lookup=%r) year=%d — trying next candidate",
-                event_name, lookup_name, year,
+                "No schedule match for event=%r locations=%s year=%d — trying next candidate",
+                event_name, sorted(locations), year,
             )
             continue
-        round_num, event_date = match
+        round_num, event_date = match.round_num, match.event_date
         if event_date is not None and event_date > now:
             logger.info(
                 "Event %r year=%d is in the future — trying next candidate",
@@ -288,7 +326,9 @@ def seed_for_event(db: Session, event_id: int) -> bool:
         return False
 
     _enable_cache()
-    resolved = _resolve_and_fetch(_build_candidates(event_pairs), {})
+    resolved = _resolve_and_fetch(
+        _build_candidates(event_pairs), {}, circuit_locations(load_circuits(), circuit_name)
+    )
     if resolved is None:
         logger.warning(
             "Corner seed skipped for circuit=%r — no FastF1 match", circuit_name
@@ -335,7 +375,8 @@ def run(*, year: int | None = None) -> SeedCornersResult:
             if pair not in entry[1]:
                 entry[1].append(pair)
 
-        schedule_cache: dict[int, dict[str, tuple[int, pd.Timestamp | None]] | None] = {}
+        schedule_cache: dict[int, list[_ScheduleRow] | None] = {}
+        circuits_json = load_circuits()
 
         try:
             for circuit_name, event_pairs in circuits.values():
@@ -344,7 +385,9 @@ def run(*, year: int | None = None) -> SeedCornersResult:
                     "Fetching corners  circuit=%r  candidates=%s",
                     circuit_name, candidates[:4],
                 )
-                resolved = _resolve_and_fetch(candidates, schedule_cache)
+                resolved = _resolve_and_fetch(
+                    candidates, schedule_cache, circuit_locations(circuits_json, circuit_name)
+                )
                 if resolved is None:
                     logger.warning(
                         "Skipping circuit=%r — no FastF1 match for any candidate event",

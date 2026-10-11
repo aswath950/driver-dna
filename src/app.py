@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
 from model import load_model, load_and_prepare, train_model, evaluate_model, save_model, FEATURE_COLS, DATA_DIR, MODELS_DIR
 from pipeline import extract_session_telemetry, save_dataset, save_meta, VALID_SESSION_TYPES
+from circuit_venues import coerce_circuit_key, resolve_circuit_name
 from openf1 import OpenF1Client
 from race_engine import RaceAnalyser, _merge_stint_info
 from features import (
@@ -1929,7 +1930,20 @@ if _active_tab == "Race Dashboard":
                 if _hist_sk is None:
                     st.info("Session not loaded yet. Load a race first.")
                 elif _tel_channel in SPECIAL_CHANNELS:
-                    _hist_circuit = circuits.get(st.session_state.get("rp_gp", ""))
+                    # Resolve the venue once (by circuit_key, then GP name) for every
+                    # historical race chart below.
+                    _hist_sessions = st.session_state.get("rp_available_sessions")
+                    _hist_ckey = (
+                        coerce_circuit_key(_hist_sessions["circuit_key"].dropna().iloc[0])
+                        if _hist_sessions is not None
+                        and "circuit_key" in _hist_sessions.columns
+                        and _hist_sessions["circuit_key"].notna().any()
+                        else None
+                    )
+                    _hist_circuit_name = resolve_circuit_name(
+                        circuits, circuit_key=_hist_ckey, meeting_name=st.session_state.get("rp_gp", "")
+                    )
+                    _hist_circuit = circuits.get(_hist_circuit_name) if _hist_circuit_name else None
                     with st.spinner("Fetching fastest-lap telemetry from OpenF1..."):
                         _data_a, _data_b = _fetch_fastest_lap_pair_openf1(
                             _hist_sk, _drv_a_int, _drv_b_int, _hist_laps,
@@ -1941,7 +1955,7 @@ if _active_tab == "Race Dashboard":
                         st.caption(f"Could not fetch telemetry for {_dlabel(_drv_b_int)} from OpenF1.")
                     elif _tel_channel == "Track Map":
                         _gp_name = st.session_state.get("rp_gp", "")
-                        _circuit = circuits.get(_gp_name)
+                        _circuit = _hist_circuit
                         if _circuit is None:
                             st.info(f"No circuit data for '{_gp_name}'. Run `python src/generate_circuits.py` to generate it.")
                         else:
@@ -1958,8 +1972,7 @@ if _active_tab == "Race Dashboard":
                             if _special_fig is not None:
                                 st.plotly_chart(_special_fig, width="stretch", key="tab3_track_map_hist")
                     elif _tel_channel == "Time Delta":
-                        _gp_name = st.session_state.get("rp_gp", "")
-                        _circuit = circuits.get(_gp_name)
+                        _circuit = _hist_circuit
                         _sf = _circuit.get("sector_fractions") if _circuit else None
                         _special_fig = _build_time_delta_fig(
                             _data_a, _dlabel(_drv_a_int), _col_a,
@@ -1968,8 +1981,7 @@ if _active_tab == "Race Dashboard":
                         )
                         st.plotly_chart(_special_fig, width="stretch", key="tab3_time_delta_hist")
                     elif _tel_channel == "Sector Times":
-                        _gp_name = st.session_state.get("rp_gp", "")
-                        _circuit = circuits.get(_gp_name)
+                        _circuit = _hist_circuit
                         _sf = _circuit.get("sector_fractions") if _circuit else None
                         _special_fig = _build_sector_times_fig(
                             _data_a, _dlabel(_drv_a_int), _col_a,
