@@ -33,6 +33,7 @@ from app.services.compare_service import (
     _resolve_driver,
     _resolve_session_key,
 )
+from app.services.ghost_moments import detect_moments
 from src.openf1 import OpenF1Client
 
 N_MINI_SECTORS = 25
@@ -350,6 +351,7 @@ def _channels(data: dict) -> dict:
     rpm = np.rint(_fill_nearest(data["rpm"])).astype(int)
     return {
         "t_raw": t,
+        "speed_raw": speed,
         "lap_time": round(lap_time, 3),
         "t": [round(float(v), 3) for v in t],
         "speed": [round(float(v), 1) for v in speed],
@@ -440,7 +442,17 @@ async def build_ghost_lap_payload(
             "rpm_max": ch["rpm_max"],
         })
 
-    moments: list[dict] = []  # GL-2 wires detect_moments here
+    moments = (
+        detect_moments(
+            t_a=ch_a["t_raw"], t_b=ch_b["t_raw"],
+            speed_a=ch_a["speed_raw"], speed_b=ch_b["speed_raw"],
+            corners=circuit.corners or [],
+            lap_length_m=lap_length_m,
+            name_a=drivers[0]["last_name"], name_b=drivers[1]["last_name"],
+        )
+        if lap_length_m
+        else []
+    )
 
     return {
         "session_id": session_id,

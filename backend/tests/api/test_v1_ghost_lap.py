@@ -220,7 +220,20 @@ def test_ghost_lap_happy(client: TestClient, ghost_session: tuple[int, int, int]
         assert math.hypot(s["nx"], s["ny"]) == pytest.approx(1, abs=1e-3)
         assert math.hypot(s["tx"], s["ty"]) == pytest.approx(1, abs=1e-3)
 
-    assert body["moments"] == []
+    # story moments: B's steady pace means B leads early and gains through
+    # every corner zone; Turn 1's zone overlaps the opening and the gap peaks
+    # at the line, so there is no comeback.
+    moments = body["moments"]
+    assert [(m["kind"], m["gainer"], m["headline"]) for m in moments] == [
+        ("opening", "b", "Ghostb leads by 0.15s into Turn 1"),
+        ("gain", "b", "Ghostb gains 0.06s through Turn 2a"),
+        ("gain", "b", "Ghostb gains 0.06s through Turn 3"),
+        ("gain", "b", "Ghostb gains 0.06s through Turn 4"),
+    ]
+    starts = [m["start_fraction"] for m in moments]
+    assert starts == sorted(starts)
+    for m in moments:
+        assert m["t_enter"] < m["t_exit"]
 
 
 def test_ghost_lap_same_driver_is_400(
