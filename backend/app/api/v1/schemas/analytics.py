@@ -233,6 +233,7 @@ class GhostLapPayload(ORMModel):
     circuit_name: str
     n_points: int
     lap_length_m: float | None = None
+    corner_source: Literal["official", "detected", "none"]
     sector_fractions: tuple[float, float]
     driver_a: GhostDriver
     driver_b: GhostDriver

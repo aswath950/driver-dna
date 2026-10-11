@@ -2,7 +2,7 @@
 
 import { smoothstep } from "./geometry";
 import { valueAt, type TransportMarker } from "./replay";
-import type { GhostDriver, GhostMoment } from "./types";
+import type { GhostDriver, GhostLapPayload, GhostMoment } from "./types";
 
 export const RAMP_IN_S = 1.2;
 export const RAMP_OUT_S = 0.8;
@@ -182,4 +182,11 @@ export function noMomentsText(hasCornerMap: boolean): string {
   return hasCornerMap
     ? "No decisive moments — these laps are within a few hundredths of a second everywhere"
     : "No key moments — they're measured corner by corner, and this circuit has no corner map yet";
+}
+
+/** Caption under the Story subtitle when the corners were detected from speed rather than an official map. */
+export function cornerSourceNote(source: GhostLapPayload["corner_source"]): string | null {
+  return source === "detected"
+    ? "Corners detected from speed: no official corner map for this circuit yet"
+    : null;
 }

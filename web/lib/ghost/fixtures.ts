@@ -57,6 +57,7 @@ export function makePayload(overrides: Partial<GhostLapPayload> = {}): GhostLapP
     circuit_name: "Albert Park",
     n_points: N,
     lap_length_m: 5278,
+    corner_source: "official",
     sector_fractions: [0.3, 0.7],
     driver_a: a,
     driver_b: b,
