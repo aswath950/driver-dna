@@ -133,7 +133,7 @@ export function LapDistanceChart({ payload, fA, fB, fLead, gapSigned, decided }:
 
   return (
     <div className="max-w-full overflow-x-auto">
-      <div className="relative w-full min-w-[900px]" style={{ aspectRatio: `${CHART.w} / ${CHART.h}` }}>
+      <div className="relative w-full min-w-[640px]" style={{ aspectRatio: `${CHART.w} / ${CHART.h}` }}>
         <svg
           viewBox={`0 0 ${CHART.w} ${CHART.h}`}
           role="img"
@@ -198,8 +198,8 @@ export function LapDistanceChart({ payload, fA, fB, fLead, gapSigned, decided }:
   );
 }
 
-/** Minimum spacing (viewBox units, about 18 px at the 900 px minimum width) between corner numbers. */
-const MIN_CORNER_GAP = 24;
+/** Minimum spacing (viewBox units, about 16 px at the 640 px minimum width) between corner numbers. */
+const MIN_CORNER_GAP = 30;
 
 const KIND_CLASS = {
   title: "text-[11px] font-bold tracking-[0.12em] text-white/60",
