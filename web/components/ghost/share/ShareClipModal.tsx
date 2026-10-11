@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef } from "react";
 import type { GhostLapPayload } from "@/lib/ghost/types";
+import { SharePanel } from "./SharePanel";
 
 interface Props {
   open: boolean;
@@ -11,12 +12,13 @@ interface Props {
 }
 
 /**
- * Placeholder dialog; GL-7 replaces the body with the 9:16 share card. The
- * dialog behaviour (role, Esc, backdrop, focus in/out) is final.
+ * Share dialog: live 9:16 card preview with video / image download. The panel
+ * is mounted only while open, so closing stops every loop and recording.
  */
 export function ShareClipModal({ open, onClose, payload, sessionLabel }: Props) {
   const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -29,9 +31,27 @@ export function ShareClipModal({ open, onClose, payload, sessionLabel }: Props) 
         e.stopPropagation();
         onCloseRef.current();
       } else if (e.key === "Tab") {
-        // The close button is the only focusable control: keep focus inside the dialog.
-        e.preventDefault();
-        closeRef.current?.focus();
+        // Keep focus inside the dialog.
+        const items = Array.from(
+          dialogRef.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? [],
+        );
+        if (items.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        if (!dialogRef.current?.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        } else if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     document.addEventListener("keydown", onKey);
@@ -51,10 +71,11 @@ export function ShareClipModal({ open, onClose, payload, sessionLabel }: Props) 
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-md border-2 border-[var(--f1-red)] bg-[var(--bg-2)] p-5 shadow-[4px_4px_0_var(--f1-red)]"
+        className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto border-2 border-[var(--f1-red)] bg-[var(--bg-2)] p-5 shadow-[4px_4px_0_var(--f1-red)]"
       >
         <div className="flex items-start justify-between gap-4">
           <h2 id={titleId} className="text-lg font-bold">
@@ -73,7 +94,7 @@ export function ShareClipModal({ open, onClose, payload, sessionLabel }: Props) 
         <p className="mt-1 text-sm text-white/60">
           {payload.driver_a.last_name} vs {payload.driver_b.last_name} · {sessionLabel}
         </p>
-        <p className="mt-6 text-center text-sm uppercase tracking-[0.14em] text-white/70">Coming soon</p>
+        <SharePanel payload={payload} sessionLabel={sessionLabel} />
       </div>
     </div>
   );
