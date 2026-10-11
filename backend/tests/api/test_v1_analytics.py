@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import responses
@@ -182,13 +183,17 @@ def _make_laps_payload(driver_number: int) -> list[dict]:
     ]
 
 
-def _make_car_data(driver_number: int) -> list[dict]:
-    """One sample every 100ms across the fastest lap window (lap 3).
-    Lap 3 runs from 15:03:00 to ~15:03:78."""
+# date_start of lap 3, the fastest lap in _make_laps_payload.
+_LAP3_START = datetime(2099, 4, 1, 15, 3, tzinfo=UTC)
+
+
+def _make_car_data(driver_number: int, *, start: datetime = _LAP3_START) -> list[dict]:
+    """One sample every 100ms for 80 s from ``start``. By default that covers the
+    fastest lap window (lap 3, 15:03:00 to 15:04:18) plus ~2 s past the line.
+    The dates are valid ISO-8601, as the car_telemetry cache read requires."""
     samples = []
     for i in range(800):  # 800 × 100ms = 80s window
-        ms = i * 100
-        ts = f"2099-04-01T15:03:{ms // 1000:02d}.{ms % 1000:03d}+00:00"
+        ts = (start + timedelta(milliseconds=i * 100)).isoformat(timespec="milliseconds")
         samples.append({
             "driver_number": driver_number,
             "date": ts,
@@ -204,11 +209,11 @@ def _make_car_data(driver_number: int) -> list[dict]:
 
 
 def _make_location_data(driver_number: int) -> list[dict]:
-    """100 x/y/z location samples within the fastest lap window (lap 3: 15:03:xx)."""
+    """100 x/y/z location samples across the fastest lap window (lap 3, from 15:03:00)."""
     samples = []
     for i in range(100):
         ms = i * 800  # 800 ms intervals → spans ~80 s
-        ts = f"2099-04-01T15:03:{ms // 1000:02d}.{ms % 1000:03d}+00:00"
+        ts = (_LAP3_START + timedelta(milliseconds=ms)).isoformat(timespec="milliseconds")
         samples.append({
             "driver_number": driver_number,
             "date": ts,
@@ -776,11 +781,8 @@ def test_compare_cache_uses_db_fastest_lap_number_when_openf1_disagrees(
                 r["lap_duration"] = 82.0  # OpenF1 disagrees: lap 3 is still its fastest
         return rows
 
-    def _car(driver_number: int) -> list[dict]:
-        rows = _make_car_data(driver_number)
-        for r in rows:  # lap 2 window starts at 15:02:00
-            r["date"] = r["date"].replace("15:03:", "15:02:")
-        return rows
+    def _car(driver_number: int) -> list[dict]:  # lap 2 window starts at 15:02:00
+        return _make_car_data(driver_number, start=datetime(2099, 4, 1, 15, 2, tzinfo=UTC))
 
     url = f"/api/v1/sessions/{sid}/compare?driver_a={drv_a}&driver_b={drv_b}&channel=Speed"
     with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
