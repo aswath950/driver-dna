@@ -1,24 +1,34 @@
 "use client";
 
-import { formatGap } from "@/lib/ghost/format";
+import { useMemo } from "react";
+import { broadcastModel } from "@/lib/ghost/broadcast";
 import { replayDuration, replayState, sectorMarkers } from "@/lib/ghost/replay";
 import type { GhostViewProps } from "@/lib/ghost/types";
+import { GapTower, LapTimeBox } from "../broadcast/Overlays";
 import { TrackMap } from "../TrackMap";
 import { TransportBar } from "../TransportBar";
 import { useReplayClock } from "../useReplayClock";
 
-/** Placeholder: GL-4 replaces this with the full Broadcast view. */
+const GRID_BG: React.CSSProperties = {
+  backgroundImage:
+    "linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px)",
+  backgroundSize: "40px 40px",
+};
+
+/** Template A: the whole lap on a big map with a live timing tower. */
 export function BroadcastView({ payload }: GhostViewProps) {
   const duration = replayDuration(payload);
   const clock = useReplayClock({ duration, loop: true, holdS: 2.5 });
   const s = replayState(payload, clock.tau);
-  const lead = s.leader === "a" ? payload.driver_a : payload.driver_b;
+  const model = broadcastModel(payload, clock.tau);
+  const markers = useMemo(() => sectorMarkers(payload), [payload]);
 
   return (
     <div className="flex flex-col gap-4">
       <section
         aria-label="Ghost lap replay"
-        className="border-2 border-[var(--f1-red)] bg-[#0c0c0c] shadow-[4px_4px_0_var(--f1-red)]"
+        className="relative border-2 border-[var(--f1-red)] bg-[#0c0c0c] shadow-[4px_4px_0_var(--f1-red)]"
+        style={GRID_BG}
       >
         <TrackMap
           payload={payload}
@@ -28,14 +38,13 @@ export function BroadcastView({ payload }: GhostViewProps) {
           fA={s.fA}
           fB={s.fB}
           tau={clock.tau}
+          dominance="none"
           ariaLabel={`Track map of ${payload.circuit_name} with both cars`}
         />
+        <GapTower tower={model.tower} />
+        <LapTimeBox model={model} />
       </section>
-      <p className="text-sm tabular-nums text-white/70">
-        {lead.code} leads by {formatGap(s.gapS)}s
-        {s.gapM != null ? ` · ${Math.round(s.gapM)} m on track` : ""}
-      </p>
-      <TransportBar clock={clock} duration={duration} markers={sectorMarkers(payload)} idPrefix="broadcast" />
+      <TransportBar clock={clock} duration={duration} markers={markers} idPrefix="broadcast" />
     </div>
   );
 }
