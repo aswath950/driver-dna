@@ -33,7 +33,8 @@ Findings:
 
 | Ticket | Status | Branch | Merge commit |
 |---|---|---|---|
-| CV-1 | Open | `fix/circuit-venues` | |
+| CV-1 | Done | `fix/circuit-venues` | 9e0f447 |
+| CV-2 | Open | `fix/ghost-no-corner-moments` | |
 
 ## CV-1: Resolve circuits by venue; add the Madring and Kuala Lumpur
 
@@ -171,3 +172,23 @@ The backend, the MCP server and the legacy app all import `src/` modules, so the
   - backend `ruff check` and the full backend suite
   - the root legacy suite
   - no web changes
+
+## CV-2: Honest Story copy when a circuit has no corner map
+
+Found while verifying CV-1. The Madring and Kuala Lumpur have no corner map yet, because MultiViewer hasn't published one, so `circuits.corners` and `length_km` are NULL. `detect_moments` therefore returns nothing (it needs `lap_length_m`), and the payload's `track.corners` is empty.
+
+The Story view then claims "No decisive moments — these laps are within a few hundredths of a second everywhere". That isn't true:
+
+- At the Madring (session 17), NOR vs ANT swings by up to 0.398 s within the lap.
+- At Kuala Lumpur (session 16), VER vs HAM swings by up to 0.493 s.
+
+Fix, web only:
+
+- **Add a pure helper in `web/lib/ghost/story.ts`**, e.g. `noMomentsText(hasCornerMap: boolean)`.
+  - With a corner map, it returns the existing sentence.
+  - Without one, it says moments are measured corner by corner and this circuit has no corner map yet.
+  - Cover both branches in `story.test.ts`.
+- **Render it from `InsightCard`'s null-moment branch.** Add a prop, and have `StoryView` pass `payload.track.corners.length > 0`.
+- **Leave everything else alone.** No backend change, and no other copy changes.
+
+Gates: `npm test`, `npm run lint`, and `npx tsc --noEmit` in the worktree.
