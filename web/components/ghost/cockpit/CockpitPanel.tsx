@@ -12,11 +12,13 @@ interface Props {
   /** |gap| in seconds, shown on the trailing car's pill. */
   gapS: number;
   cells: [SectorCell, SectorCell, SectorCell];
+  /** Extra classes (grid ordering from the parent). */
+  className?: string;
 }
 
 const LABEL = "text-[10px] uppercase tracking-[0.14em] text-white/60";
 
-export function CockpitPanel({ driver, f, isLead, gapS, cells }: Props) {
+export function CockpitPanel({ driver, f, isLead, gapS, cells, className }: Props) {
   const speed = valueAt(driver.speed, f);
   const throttle = Math.round(valueAt(driver.throttle, f));
   const braking = nearestAt(driver.brake, f) > 0;
@@ -25,7 +27,7 @@ export function CockpitPanel({ driver, f, isLead, gapS, cells }: Props) {
   return (
     <section
       aria-label={`${driver.full_name} cockpit`}
-      className="flex min-w-0 flex-[1_1_300px] flex-col border-2 border-[var(--f1-red)] bg-[#1a1a1a] shadow-[4px_4px_0_var(--f1-red)]"
+      className={`flex min-w-0 flex-col border-2 border-[var(--f1-red)] bg-[#1a1a1a] shadow-[4px_4px_0_var(--f1-red)] ${className ?? ""}`}
     >
       <div aria-hidden="true" className="h-1.5" style={{ background: driver.color }} />
       <div className="flex flex-col gap-4 p-4">
