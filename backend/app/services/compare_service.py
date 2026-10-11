@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +37,7 @@ from app.db.models import Session as SessionRow
 from app.db.repositories import circuits as circuits_repo
 from app.db.repositories import telemetry as telemetry_repo
 from app.services import telemetry_compute as tc
+from src.lap_alignment import refine_lap_start
 from src.openf1 import OpenF1Client
 
 logger = logging.getLogger(__name__)
@@ -183,16 +186,35 @@ async def _load_circuit(db: AsyncSession, session_id: int) -> Circuit:
 # ---------------------------------------------------------------------------
 
 
-def _fastest_lap_row(
-    laps_df: pd.DataFrame, driver_number: int, lap_number: int | None = None
-) -> pd.Series | None:
-    """Return the fastest non-pit-out lap row for a driver, or None.
+@dataclass
+class _LapInputs:
+    """One driver's fastest lap as fetched (cache or OpenF1), before processing."""
 
-    When ``lap_number`` is given and that lap is present (and timed) in
-    ``laps_df`` it is returned instead, so a cache write can be stored under —
-    and fetched for — the lap number the cache lookup will query.
+    car: pd.DataFrame
+    lap_duration: float
+    lap_number: int | None
+    lap_start: pd.Timestamp | None
+    sector_times: tuple[float, float, float] | None
+
+    def process_kwargs(self) -> dict:
+        """Keyword arguments for ``tc.process_car_data`` / ``tc.process_laps``."""
+        return {
+            "car": self.car,
+            "lap_duration": self.lap_duration,
+            "lap_number": self.lap_number,
+            "lap_start": self.lap_start,
+            "sector_times": self.sector_times,
+        }
+
+
+def _pick_fastest(laps: pd.DataFrame, lap_number: int | None = None) -> pd.Series | None:
+    """Return the fastest timed non-pit-out lap in one driver's ``laps``, or None.
+
+    When ``lap_number`` is given and that lap is present (and timed) it is
+    returned instead, so a cache write can be stored under — and fetched for —
+    the lap number the cache lookup will query.
     """
-    drv = laps_df[laps_df["driver_number"] == driver_number].copy()
+    drv = laps
     if "is_pit_out_lap" in drv.columns:
         drv = drv[drv["is_pit_out_lap"] != True]  # noqa: E712
     drv = drv.dropna(subset=["lap_duration"])
@@ -202,7 +224,27 @@ def _fastest_lap_row(
         match = drv[drv["lap_number"] == lap_number]
         if not match.empty:
             return match.iloc[0]
-    return drv.sort_values("lap_duration").iloc[0]
+    return drv.sort_values("lap_duration", kind="stable").iloc[0]
+
+
+def _sector_times(lap: pd.Series) -> tuple[float, float, float] | None:
+    """A lap's official (S1, S2, S3) seconds, or None if any is missing."""
+    try:
+        secs = tuple(float(lap.get(f"duration_sector_{n}")) for n in (1, 2, 3))
+    except (TypeError, ValueError):
+        return None
+    return secs if all(np.isfinite(secs)) else None
+
+
+def _lap_start(laps: pd.DataFrame, lap: pd.Series) -> pd.Timestamp | None:
+    """When ``lap`` crossed the line: its ``date_start`` corrected against the
+    driver's back-to-back ``laps`` (OpenF1's start times run up to ~0.25 s late,
+    see ``src.lap_alignment.refine_lap_start``)."""
+    lap_number = lap.get("lap_number")
+    if lap_number is not None and not pd.isna(lap_number):
+        return refine_lap_start(laps, int(lap_number))
+    date_start = lap.get("date_start")
+    return None if date_start is None or pd.isna(date_start) else pd.Timestamp(date_start)
 
 
 def _fetch_fastest_lap_from_openf1(
@@ -212,86 +254,79 @@ def _fetch_fastest_lap_from_openf1(
     driver_number: int,
     laps_df: pd.DataFrame,
     lap_number: int | None = None,
-) -> tuple[dict | None, pd.DataFrame | None, pd.Series | None]:
-    """Fetch one driver's fastest-lap car_data from OpenF1 and run process_car_data.
+) -> _LapInputs | None:
+    """Fetch one driver's fastest-lap car_data from OpenF1, with the lap's timing.
 
-    Returns ``(processed_dict, raw_car_df, fastest_lap_row)`` so the caller
-    can write-through cache the raw samples without a second API call.
+    None when the driver has no timed lap, the lap has no ``date_start`` to
+    build the fetch window from, or OpenF1 returns no samples.
     """
-    fastest = _fastest_lap_row(laps_df, driver_number, lap_number)
+    drv_laps = laps_df[laps_df["driver_number"] == driver_number]
+    fastest = _pick_fastest(drv_laps, lap_number)
     if fastest is None:
-        return None, None, None
-
-    lap_time = float(fastest["lap_duration"])
-    lap_n = int(fastest["lap_number"]) if pd.notna(fastest.get("lap_number")) else None
-
+        return None
     date_start = fastest.get("date_start")
     if date_start is None or pd.isna(date_start):
-        return None, None, fastest
-    ts_start = pd.Timestamp(date_start)
-    ts_end = ts_start + pd.Timedelta(seconds=lap_time)
+        return None
+    lap_time = float(fastest["lap_duration"])
+    date_gte, date_lte = tc.car_data_window(date_start, lap_time)
 
     car = client.get_car_data(
         session_key=session_key,
         driver_number=driver_number,
-        date_gte=ts_start.isoformat(),
-        date_lte=(ts_end + pd.Timedelta(seconds=0.5)).isoformat(),
+        date_gte=date_gte.isoformat(),
+        date_lte=date_lte.isoformat(),
     )
-    result = tc.process_car_data(car, lap_duration=lap_time, lap_end=ts_end, lap_number=lap_n)
-    return result, car, fastest
+    if car.empty:
+        return None
+    return _LapInputs(
+        car=car,
+        lap_duration=lap_time,
+        lap_number=int(fastest["lap_number"]) if pd.notna(fastest.get("lap_number")) else None,
+        lap_start=_lap_start(drv_laps, fastest),
+        sector_times=_sector_times(fastest),
+    )
 
 
-async def _fastest_lap_from_db(
+async def _driver_laps_from_db(
     db: AsyncSession, session_id: int, driver_id: int
-) -> tuple[int, float, datetime | None] | None:
-    """Return (lap_number, lap_duration_sec, date_start) of the fastest
-    non-pit-out lap stored in the ``lap_times`` table, or None if not available.
+) -> pd.DataFrame:
+    """One driver's laps in a session from ``lap_times``, under OpenF1's /laps
+    column names (durations in seconds) so the same lap helpers serve both.
 
-    ``date_start`` is NULL for sessions hydrated before migration 0009."""
-    stmt = (
-        select(LapTime.lap_number, LapTime.lap_time_ms, LapTime.date_start)
-        .where(
-            LapTime.session_id == session_id,
-            LapTime.driver_id == driver_id,
-            LapTime.lap_time_ms.isnot(None),
-            LapTime.is_pit_out.is_(False),
-        )
-        .order_by(LapTime.lap_time_ms.asc())
-        .limit(1)
-    )
-    row = (await db.execute(stmt)).first()
-    if row is None:
-        return None
-    return int(row.lap_number), row.lap_time_ms / 1000.0, row.date_start
-
-
-def _cached_lap_end(
-    car_df: pd.DataFrame, lap_duration: float, date_start: datetime | None
-) -> pd.Timestamp | None:
-    """Where to clip a cached lap's samples, mirroring the live path.
-
-    Stored samples carry the +0.5 s fetch buffer (write-through and ETL), so the
-    live path's ``lap_end = date_start + lap_duration`` clip must be reapplied or
-    next-lap samples get rescaled into the lap. Without ``date_start`` (sessions
-    hydrated before migration 0009) fall back to the first stored sample +
-    lap_duration, with no extra tolerance. Checked on Miami 2026 Q fastest laps:
-    the first sample trails the true start by 0.15-0.6 s, so this clips at or
-    after the true end, i.e. never worse than not clipping and exact when the
-    first sample is near the start; a tolerance would only keep more next-lap
-    samples. ``None`` (no clipping) if the lap is unusable.
+    ``date_start`` is NULL for sessions hydrated before migration 0009, and the
+    sector times for sessions hydrated before they were stored.
     """
-    if lap_duration <= 0 or car_df.empty:
-        return None
-    if date_start is not None:
-        start = pd.Timestamp(date_start)
-        if start.tzinfo is None:
-            start = start.tz_localize("UTC")
-    else:
-        start = car_df["date"].min()
-    return start + pd.Timedelta(seconds=lap_duration)
+    rows = (
+        await db.execute(
+            select(
+                LapTime.lap_number,
+                LapTime.lap_time_ms,
+                LapTime.date_start,
+                LapTime.is_pit_out,
+                LapTime.sector1_ms,
+                LapTime.sector2_ms,
+                LapTime.sector3_ms,
+            )
+            .where(LapTime.session_id == session_id, LapTime.driver_id == driver_id)
+            .order_by(LapTime.lap_number)
+        )
+    ).all()
+
+    def seconds(ms: int | None) -> float:
+        return ms / 1000.0 if ms is not None else np.nan
+
+    return pd.DataFrame({
+        "lap_number": [r.lap_number for r in rows],
+        "lap_duration": [seconds(r.lap_time_ms) for r in rows],
+        "date_start": [r.date_start for r in rows],
+        "is_pit_out_lap": [bool(r.is_pit_out) for r in rows],
+        "duration_sector_1": [seconds(r.sector1_ms) for r in rows],
+        "duration_sector_2": [seconds(r.sector2_ms) for r in rows],
+        "duration_sector_3": [seconds(r.sector3_ms) for r in rows],
+    })
 
 
-async def _fetch_fastest_lap_data(
+async def _fetch_fastest_lap_inputs(
     db: AsyncSession,
     *,
     session_id: int,
@@ -300,7 +335,7 @@ async def _fetch_fastest_lap_data(
     session_key: int,
     driver_number: int,
     laps_df: pd.DataFrame | None,
-) -> dict | None:
+) -> _LapInputs | None:
     """Cache-first fetch: read from car_telemetry, fall back to OpenF1 with write-through.
 
     Tries the DB-stored lap_times to find the fastest lap number first so the
@@ -310,13 +345,12 @@ async def _fetch_fastest_lap_data(
     when an OpenF1 fetch is actually required.
     """
     # 1. Resolve fastest lap number — prefer DB to avoid an OpenF1 call.
-    db_lap = await _fastest_lap_from_db(db, session_id, driver_id)
-    lap_n: int | None = db_lap[0] if db_lap else None
-    cached_lap_duration: float | None = db_lap[1] if db_lap else None
-    lap_date_start: datetime | None = db_lap[2] if db_lap else None
+    db_laps = await _driver_laps_from_db(db, session_id, driver_id)
+    db_fastest = _pick_fastest(db_laps)
+    lap_n: int | None = int(db_fastest["lap_number"]) if db_fastest is not None else None
 
     # 2. Cache hit — reconstruct DataFrame from stored JSONB samples.
-    if lap_n is not None:
+    if db_fastest is not None:
         cached = await telemetry_repo.get_lap(db, session_id, driver_id, lap_n)
         if cached is not None:
             s = cached.samples
@@ -329,12 +363,12 @@ async def _fetch_fastest_lap_data(
                 "n_gear": s["n_gear"],
                 "drs": s["drs"],
             })
-            lap_duration = cached.lap_duration or cached_lap_duration or 0.0
-            return tc.process_car_data(
-                car_df,
-                lap_duration=lap_duration,
-                lap_end=_cached_lap_end(car_df, lap_duration, lap_date_start),
+            return _LapInputs(
+                car=car_df,
+                lap_duration=cached.lap_duration or float(db_fastest["lap_duration"]),
                 lap_number=lap_n,
+                lap_start=_lap_start(db_laps, db_fastest),
+                sector_times=_sector_times(db_fastest),
             )
 
     # 3. Cache miss — need laps_df from OpenF1 to find the time window.
@@ -344,14 +378,9 @@ async def _fetch_fastest_lap_data(
     # Prefer the lap the cache lookup keys on (the DB fastest lap) so the row we
     # write is found again; only fall back to OpenF1's own fastest lap when
     # ``lap_times`` has none (or the lap is absent from the OpenF1 payload).
-    fastest = _fastest_lap_row(laps_df, driver_number, lap_n)
-    if fastest is None:
-        return None
-    effective_lap_n = int(fastest["lap_number"]) if pd.notna(fastest.get("lap_number")) else None
-
     # The OpenF1 client is blocking (requests + sleep back-off): run it in a
     # worker thread so the event loop keeps serving other requests.
-    result, raw_car, _ = await asyncio.to_thread(
+    inputs = await asyncio.to_thread(
         _fetch_fastest_lap_from_openf1,
         client=client, session_key=session_key,
         driver_number=driver_number, laps_df=laps_df,
@@ -360,10 +389,9 @@ async def _fetch_fastest_lap_data(
 
     # 4. Write-through: persist raw samples so the next request is a cache hit.
     if (
-        result is not None
-        and raw_car is not None
-        and effective_lap_n is not None
-        and not raw_car.empty
+        inputs is not None
+        and inputs.lap_number is not None
+        and tc.process_car_data(**inputs.process_kwargs()) is not None
     ):
         try:
             # Best-effort write in its own short-lived session that commits on
@@ -377,19 +405,98 @@ async def _fetch_fastest_lap_data(
                     cache_db,
                     session_id=session_id,
                     driver_id=driver_id,
-                    lap_number=effective_lap_n,
-                    lap_duration=float(fastest["lap_duration"]),
-                    samples=tc.samples_to_jsonb(raw_car),
+                    lap_number=inputs.lap_number,
+                    lap_duration=inputs.lap_duration,
+                    samples=tc.samples_to_jsonb(inputs.car),
                 )
                 await cache_db.commit()
         except Exception:
             logger.warning(
                 "telemetry cache write failed for session=%s driver=%s lap=%s "
                 "(non-fatal, serving live)",
-                session_id, driver_id, effective_lap_n, exc_info=True,
+                session_id, driver_id, inputs.lap_number, exc_info=True,
             )
 
-    return result
+    return inputs
+
+
+async def _fetch_fastest_lap_data(
+    db: AsyncSession,
+    *,
+    session_id: int,
+    driver_id: int,
+    client: OpenF1Client,
+    session_key: int,
+    driver_number: int,
+    laps_df: pd.DataFrame | None,
+) -> dict | None:
+    """:func:`_fetch_fastest_lap_inputs`, processed on its own.
+
+    Processed alone, the lap is never sector-anchored. Laps that are compared
+    with each other go through :func:`_fetch_comparable_laps` instead.
+    """
+    inputs = await _fetch_fastest_lap_inputs(
+        db, session_id=session_id, driver_id=driver_id, client=client,
+        session_key=session_key, driver_number=driver_number, laps_df=laps_df,
+    )
+    return None if inputs is None else tc.process_car_data(**inputs.process_kwargs())
+
+
+async def _fetch_comparable_laps(
+    db: AsyncSession,
+    *,
+    session_id: int,
+    session_key: int,
+    drivers: Sequence[tuple[int, int]],
+    sector_fractions: Sequence[float] | None,
+) -> list[dict]:
+    """Processed fastest-lap data for drivers that will be compared.
+
+    ``drivers`` holds ``(driver_id, car_number)`` pairs. Cache-first, as
+    :func:`_fetch_fastest_lap_inputs`: OpenF1's /laps is fetched once, and only
+    if some lap isn't cached. The laps are processed together
+    (``tc.process_laps``) so sector anchoring is applied to all of them or none.
+
+    Raises UpstreamError for the first driver without usable telemetry.
+    """
+    client = OpenF1Client(mode="historical")
+
+    async def fetch(driver_id: int, car_number: int, laps_df: pd.DataFrame | None) -> _LapInputs | None:
+        return await _fetch_fastest_lap_inputs(
+            db, session_id=session_id, driver_id=driver_id, client=client,
+            session_key=session_key, driver_number=car_number, laps_df=laps_df,
+        )
+
+    # Phase 1: try the DB cache first — zero OpenF1 calls if fully cached.
+    inputs = [await fetch(driver_id, car_number, None) for driver_id, car_number in drivers]
+
+    # Phase 2: any cache miss — fetch laps once from OpenF1 and retry.
+    if any(lap is None for lap in inputs):
+        laps_df = await asyncio.to_thread(
+            _fetch_laps_or_raise,
+            client, session_key=session_key, session_id=session_id
+        )
+        inputs = [
+            lap if lap is not None else await fetch(driver_id, car_number, laps_df)
+            for lap, (driver_id, car_number) in zip(inputs, drivers)
+        ]
+
+    def no_telemetry(car_number: int) -> UpstreamError:
+        return UpstreamError(
+            f"OpenF1 returned no usable telemetry for driver_number={car_number} "
+            f"session_key={session_key}"
+        )
+
+    for lap, (_, car_number) in zip(inputs, drivers):
+        if lap is None:
+            raise no_telemetry(car_number)
+    data = tc.process_laps(
+        [lap.process_kwargs() for lap in inputs], sector_fractions=sector_fractions
+    )
+    for processed, (_, car_number) in zip(data, drivers):
+        if processed is None:
+            raise no_telemetry(car_number)
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -435,49 +542,11 @@ async def build_compare_payload(
         else None
     )
 
-    client = OpenF1Client(mode="historical")
-
-    # Phase 1: try the DB cache first — zero OpenF1 calls if fully cached.
-    data_a = await _fetch_fastest_lap_data(
-        db, session_id=session_id, driver_id=driver_a_id,
-        client=client, session_key=session_key,
-        driver_number=car_a, laps_df=None,
+    data_a, data_b = await _fetch_comparable_laps(
+        db, session_id=session_id, session_key=session_key,
+        drivers=[(driver_a_id, car_a), (driver_b_id, car_b)],
+        sector_fractions=circuit.sector_fractions if circuit else None,
     )
-    data_b = await _fetch_fastest_lap_data(
-        db, session_id=session_id, driver_id=driver_b_id,
-        client=client, session_key=session_key,
-        driver_number=car_b, laps_df=None,
-    )
-
-    # Phase 2: any cache miss — fetch laps once from OpenF1 and retry.
-    if data_a is None or data_b is None:
-        laps_df = await asyncio.to_thread(
-            _fetch_laps_or_raise,
-            client, session_key=session_key, session_id=session_id
-        )
-        if data_a is None:
-            data_a = await _fetch_fastest_lap_data(
-                db, session_id=session_id, driver_id=driver_a_id,
-                client=client, session_key=session_key,
-                driver_number=car_a, laps_df=laps_df,
-            )
-        if data_b is None:
-            data_b = await _fetch_fastest_lap_data(
-                db, session_id=session_id, driver_id=driver_b_id,
-                client=client, session_key=session_key,
-                driver_number=car_b, laps_df=laps_df,
-            )
-
-    if data_a is None:
-        raise UpstreamError(
-            f"OpenF1 returned no usable telemetry for driver_number={car_a} "
-            f"session_key={session_key}"
-        )
-    if data_b is None:
-        raise UpstreamError(
-            f"OpenF1 returned no usable telemetry for driver_number={car_b} "
-            f"session_key={session_key}"
-        )
 
     if channel == "TimeDelta":
         assert circuit is not None  # narrowed above
@@ -559,11 +628,11 @@ async def build_sector_times_payload(
     driver_a_id: int,
     driver_b_id: int,
 ) -> dict:
-    """Build sector splits and figure from cumtime indexed at sector_fractions.
+    """Build sector splits and figure from cumtime read at sector_fractions.
 
-    Matches ``src/viz._build_sector_times_fig``: splits = cumtime[i1],
-    cumtime[i2]-cumtime[i1], cumtime[-1]-cumtime[i2], with i1/i2 derived
-    from the circuit's ``sector_fractions``.
+    Matches ``src/viz._build_sector_times_fig``: splits = cumtime at the S1
+    and S2 line fractions and at the finish. When both laps are
+    sector-anchored, these are the official sector times.
     """
     if driver_a_id == driver_b_id:
         raise BadRequestError("driver_a and driver_b must differ")
@@ -574,38 +643,11 @@ async def build_sector_times_payload(
     color_a, color_b = _differentiate_colors(color_a, color_b)
     circuit = await _load_circuit(db, session_id)
 
-    client = OpenF1Client(mode="historical")
-    data_a = await _fetch_fastest_lap_data(
-        db, session_id=session_id, driver_id=driver_a_id,
-        client=client, session_key=session_key,
-        driver_number=car_a, laps_df=None,
+    data_a, data_b = await _fetch_comparable_laps(
+        db, session_id=session_id, session_key=session_key,
+        drivers=[(driver_a_id, car_a), (driver_b_id, car_b)],
+        sector_fractions=circuit.sector_fractions,
     )
-    data_b = await _fetch_fastest_lap_data(
-        db, session_id=session_id, driver_id=driver_b_id,
-        client=client, session_key=session_key,
-        driver_number=car_b, laps_df=None,
-    )
-    if data_a is None or data_b is None:
-        laps_df = await asyncio.to_thread(
-            _fetch_laps_or_raise,
-            client, session_key=session_key, session_id=session_id
-        )
-        if data_a is None:
-            data_a = await _fetch_fastest_lap_data(
-                db, session_id=session_id, driver_id=driver_a_id,
-                client=client, session_key=session_key,
-                driver_number=car_a, laps_df=laps_df,
-            )
-        if data_b is None:
-            data_b = await _fetch_fastest_lap_data(
-                db, session_id=session_id, driver_id=driver_b_id,
-                client=client, session_key=session_key,
-                driver_number=car_b, laps_df=laps_df,
-            )
-    if data_a is None or data_b is None:
-        raise UpstreamError(
-            f"OpenF1 returned no usable telemetry for session_key={session_key}"
-        )
 
     fig, splits_a, splits_b = tc.build_sector_times_figure(
         data_a, code_a, color_a,
@@ -670,38 +712,11 @@ async def build_track_map_payload(
             "run `python -m app.etl seed-circuits` to seed circuit x/y"
         )
 
-    client = OpenF1Client(mode="historical")
-    data_a = await _fetch_fastest_lap_data(
-        db, session_id=session_id, driver_id=driver_a_id,
-        client=client, session_key=session_key,
-        driver_number=car_a, laps_df=None,
+    data_a, data_b = await _fetch_comparable_laps(
+        db, session_id=session_id, session_key=session_key,
+        drivers=[(driver_a_id, car_a), (driver_b_id, car_b)],
+        sector_fractions=circuit.sector_fractions,
     )
-    data_b = await _fetch_fastest_lap_data(
-        db, session_id=session_id, driver_id=driver_b_id,
-        client=client, session_key=session_key,
-        driver_number=car_b, laps_df=None,
-    )
-    if data_a is None or data_b is None:
-        laps_df = await asyncio.to_thread(
-            _fetch_laps_or_raise,
-            client, session_key=session_key, session_id=session_id
-        )
-        if data_a is None:
-            data_a = await _fetch_fastest_lap_data(
-                db, session_id=session_id, driver_id=driver_a_id,
-                client=client, session_key=session_key,
-                driver_number=car_a, laps_df=laps_df,
-            )
-        if data_b is None:
-            data_b = await _fetch_fastest_lap_data(
-                db, session_id=session_id, driver_id=driver_b_id,
-                client=client, session_key=session_key,
-                driver_number=car_b, laps_df=laps_df,
-            )
-    if data_a is None or data_b is None:
-        raise UpstreamError(
-            f"OpenF1 returned no usable telemetry for session_key={session_key}"
-        )
 
     fig = tc.build_track_map_figure(
         data_a, code_a, color_a,

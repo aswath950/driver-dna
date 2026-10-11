@@ -41,7 +41,7 @@ from features import (
 )
 from viz import (
     _build_throttle_map_fig, _fetch_fastest_lap_openf1,
-    _fetch_fastest_lap_all_openf1, _build_track_map_fig,
+    _fetch_fastest_lap_pair_openf1, _build_track_map_fig,
     _build_time_delta_fig, _build_sector_times_fig, _driver_color_map, _resolve_pair_colours,
 )
 from llm_layer import (
@@ -1929,9 +1929,12 @@ if _active_tab == "Race Dashboard":
                 if _hist_sk is None:
                     st.info("Session not loaded yet. Load a race first.")
                 elif _tel_channel in SPECIAL_CHANNELS:
+                    _hist_circuit = circuits.get(st.session_state.get("rp_gp", ""))
                     with st.spinner("Fetching fastest-lap telemetry from OpenF1..."):
-                        _data_a = _fetch_fastest_lap_all_openf1(_hist_sk, _drv_a_int, _hist_laps)
-                        _data_b = _fetch_fastest_lap_all_openf1(_hist_sk, _drv_b_int, _hist_laps)
+                        _data_a, _data_b = _fetch_fastest_lap_pair_openf1(
+                            _hist_sk, _drv_a_int, _drv_b_int, _hist_laps,
+                            sector_fractions=_hist_circuit.get("sector_fractions") if _hist_circuit else None,
+                        )
                     if _data_a is None:
                         st.caption(f"Could not fetch telemetry for {_dlabel(_drv_a_int)} from OpenF1.")
                     elif _data_b is None:
@@ -2141,9 +2144,13 @@ if _active_tab == "Race Dashboard":
                         _live_laps = analyser._laps
     
                         if _ltel_channel in SPECIAL_CHANNELS:
+                            _live_meeting = st.session_state.get("rp_live_meeting_name", "")
+                            _live_circuit = circuits.get(_live_meeting) if _live_meeting else None
                             with st.spinner("Fetching fastest-lap telemetry from OpenF1..."):
-                                _ldata_a = _fetch_fastest_lap_all_openf1("latest", _ldrv_a_int, _live_laps)
-                                _ldata_b = _fetch_fastest_lap_all_openf1("latest", _ldrv_b_int, _live_laps)
+                                _ldata_a, _ldata_b = _fetch_fastest_lap_pair_openf1(
+                                    "latest", _ldrv_a_int, _ldrv_b_int, _live_laps,
+                                    sector_fractions=_live_circuit.get("sector_fractions") if _live_circuit else None,
+                                )
                             if _ldata_a is None:
                                 st.caption(f"Could not fetch telemetry for {_live_dlabel(_ldrv_a_int)} from OpenF1.")
                             elif _ldata_b is None:

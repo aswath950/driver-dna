@@ -271,6 +271,35 @@ def test_sync_laps_stores_lap_start_time(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "date_start" in box["update_cols"]
 
 
+def test_sync_laps_stores_sector_times(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lap-delta alignment anchors cached laps to their official sector
+    times, so hydrate must keep them (in ms, NULL when OpenF1 has none)."""
+    box: dict[str, Any] = {}
+
+    def fake_upsert(db, table, *, rows, conflict_cols, update_cols=None):
+        box["rows"], box["update_cols"] = rows, list(update_cols or [])
+        return len(rows)
+
+    monkeypatch.setattr(hydrate_session, "upsert_many", fake_upsert)
+    hydrator = SessionHydrator.__new__(SessionHydrator)  # no DB needed: upsert is captured
+    hydrator.db = None
+    laps = pd.DataFrame([
+        {"driver_number": 1, "lap_number": 1, "lap_duration": 78.518,
+         "is_pit_out_lap": False, "date_start": None,
+         "duration_sector_1": 27.498, "duration_sector_2": 17.284, "duration_sector_3": 33.736},
+        {"driver_number": 1, "lap_number": 2, "lap_duration": None,
+         "is_pit_out_lap": False, "date_start": None,
+         "duration_sector_1": 33.644, "duration_sector_2": math.nan, "duration_sector_3": None},
+    ])
+    hydrator._sync_laps(1, laps, pd.DataFrame(), {1: 101})
+    sectors = {
+        r["lap_number"]: (r["lap_time_ms"], r["sector1_ms"], r["sector2_ms"], r["sector3_ms"])
+        for r in box["rows"]
+    }
+    assert sectors == {1: (78518, 27498, 17284, 33736), 2: (None, 33644, None, None)}
+    assert {"sector1_ms", "sector2_ms", "sector3_ms"} <= set(box["update_cols"])
+
+
 def test_session_type_mapping() -> None:
     assert _to_session_type("Race") == SessionType.R
     assert _to_session_type("R") == SessionType.R

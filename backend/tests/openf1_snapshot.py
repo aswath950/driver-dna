@@ -30,6 +30,11 @@ from src.openf1 import BASE_URL
 SNAPSHOT_PATH = Path(__file__).resolve().parent / "fixtures" / "openf1" / "australian_gp_2026.json.gz"
 SNAPSHOT_YEAR = 2026
 SNAPSHOT_GRAND_PRIX = "Australian Grand Prix"
+# Laps whose car_data is recorded as well, exactly as the compare service
+# fetches it, for the Lap Time Delta regression test
+# (tests/services/test_time_delta_alignment.py): (session_key, driver_number,
+# lap_number). Qualifying fastest laps, RUS (63) vs NOR (1).
+SNAPSHOT_CAR_DATA_LAPS = ((11230, 63, 21), (11230, 1, 25))
 _FORMAT = 1
 _BASE_PATH = urlsplit(BASE_URL).path.rstrip("/") + "/"
 
