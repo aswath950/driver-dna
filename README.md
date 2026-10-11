@@ -37,8 +37,8 @@
 
 - **8** alembic migrations · **14** application tables · **18** indexes (10
   query-path + 8 unique-constraint)
-- **37** production REST endpoints under `/api/v1`
-  — 10 reads · 9 analytics · 5 AI · 4 me · 8 pipeline · 1 featured
+- **38** production REST endpoints under `/api/v1`
+  — 10 reads · 10 analytics · 5 AI · 4 me · 8 pipeline · 1 featured
 - **GraphQL** schema with 12 query fields + 9 object types + 2 enums + per-request DataLoaders
 - **5 agentic-AI patterns** — Reflexion · RAG · Structured Output ·
   Single-shot XAI · SSE-streamed ReAct
@@ -665,7 +665,7 @@ Every endpoint inherits four contracts:
 - **Request tracing** — `X-Request-ID` is minted (or echoed) on every
   request and bound to a structlog contextvar.
 
-36 endpoints in production (4 sentinel `_ping*` routes excluded):
+37 endpoints in production (4 sentinel `_ping*` routes excluded):
 
 | Area | Method | Path | Returns |
 |---|---|---|---|
@@ -679,7 +679,7 @@ Every endpoint inherits four contracts:
 | | GET | `/drivers` | `Page[DriverOut]` — filterable by season/team |
 | | GET | `/drivers/{driver_id}/stats?season=` | `DriverStatsOut` |
 | | GET | `/standings?season=` | `list[StandingRowOut]` |
-| **Analytics (9)** | GET | `/sessions/{id}/analytics/rolling-pace?window=` | `list[RollingPaceRow]` |
+| **Analytics (10)** | GET | `/sessions/{id}/analytics/rolling-pace?window=` | `list[RollingPaceRow]` |
 | | GET | `/sessions/{id}/analytics/gap-to-leader` | `list[GapRow]` |
 | | GET | `/sessions/{id}/analytics/undercuts` | `list[UndercutEvent]` |
 | | GET | `/sessions/{id}/analytics/tyre-degradation` | `list[DegradationRow]` |
@@ -688,6 +688,7 @@ Every endpoint inherits four contracts:
 | | GET | `/sessions/{id}/compare/track-map?driver_a&driver_b` | `TrackMapPayload` |
 | | GET | `/sessions/{id}/sector-times` | `SectorTimesPayload` (all drivers) |
 | | GET | `/sessions/{id}/corner-performance?team_a&team_b` | `CornerPerformancePayload` — slow/medium/high corner metrics + 3 Plotly figures |
+| | GET | `/sessions/{id}/ghost-lap?driver_a&driver_b` | `GhostLapPayload` — both fastest laps on one lap-distance grid, mini-sector winners, track outline, story moments |
 | **AI (5)** | POST | `/ai/style-analyst` | Reflexion narrative |
 | | POST | `/ai/dna-match` | RAG historical match |
 | | POST | `/ai/report-card` | Structured JSON report |
@@ -884,6 +885,7 @@ endpoint's request/response typed).
 | `/` | RSC | `/featured` + `/standings` + `/events` | none |
 | `/event/[eventId]` | RSC | `/sessions` | none |
 | `/race/[sessionId]` | RSC + island | `/results` + `/tyre-degradation` + `/teams` | `Leaderboard` (session-type-aware columns) · `RaceChatStream` (SSE) · `TelemetryCompare` · `CornerPerformance` · `AnalyticsSections` (session-type chart gating) |
+| `/race/[sessionId]/ghost` | RSC + island | `/sessions/{id}` + `/results` (driver picker) | `GhostLapClient` — Broadcast · Cockpit + Analyst · Story views over one `/ghost-lap` payload · Share clip (Canvas 2D + MediaRecorder) |
 | `/radar/[sessionId]` | RSC + island | `/results` | `TelemetryCompare` + `PlotlyChart` |
 | `/mystery-driver` | client only | `POST /ai/xai-explain` | full page |
 | `/pipeline` | client | `GET /pipeline/stats` · `GET /pipeline/gp-schedule` | GP dropdown (live OpenF1) · hydrate · fetch-telemetry · train (SSE) |
@@ -1113,6 +1115,49 @@ $ curl -b jar localhost:8000/api/v1/me/saved-analyses
 Cookie is `HttpOnly`, `SameSite=Lax` locally, `SameSite=None; Secure`
 in prod so cross-origin Vercel → Railway requests carry it. Logic lives
 in [backend/app/core/sessions.py](backend/app/core/sessions.py).
+
+### 10. Ghost lap replay — two fastest laps, raced again
+
+`/race/[sessionId]/ghost` replays two drivers' fastest laps from the same session together on the track map, so you can watch where one car pulls away from the other.
+
+- **Opening it:** use **Ghost lap replay →** on the race page's Telemetry Comparison card.
+- **Deep links:** the URL carries the driver pair and the view, for example `?a=19&b=1&view=story`.
+
+There are four ways to present the same data:
+
+| View | What you get |
+|---|---|
+| **Broadcast** | The whole lap on a big map with both cars and their trails, plus a live-gap timing tower (interval in seconds and metres) and a lap-time box with sector splits. |
+| **Cockpit + Analyst** | Cockpit panels for each driver (speed gauge, rev lights, gear, pedals, sector boxes) around a mini-sector dominance map. Below them is a lap-distance chart of speed, throttle, brake, gap and a 25-slot mini-sector lane, with live playheads. |
+| **Story** | Zooms into up to four key moments, auto-pauses on an insight card for each one, and ends on the result. |
+| **Share clip** | A 9:16 card drawn on a canvas. Download the lap at 3× as a video (MP4 where the browser can record it, otherwise WebM), or the final frame as a PNG. |
+
+**How it works.**
+
+1. **One payload.**
+   - `GET /api/v1/sessions/{id}/ghost-lap?driver_a&driver_b` returns:
+     - both laps on the shared 400-point lap-distance grid: lap clock `t`, speed, throttle, brake, gear and rpm
+     - the gap curve
+     - the winners of the 25 mini-sectors
+     - the circuit outline in a normalised SVG space, with corner and sector marks
+     - the story moments
+   - Telemetry is cache-first (`car_telemetry`), the same as the compare endpoints, so a cached session makes no OpenF1 calls.
+2. **Replay maths in the browser.**
+   - A car's position at replay time τ comes from inverting its lap clock (a binary search) to get a lap fraction.
+   - The leader is whichever car is further round the lap.
+   - The live interval is the gap at the leader's position.
+   - A mini-sector counts once the trailing car has left it.
+3. **Rule-based story moments.**
+   - `ghost_moments.detect_moments` groups corners into zones and finds the opening lead, the biggest gap swings and the late comeback.
+   - It writes a templated headline for each, for example "Russell gains 0.16s through Turns 3–5".
+   - There is no LLM. The output is deterministic and pinned by a fixture test.
+4. **Share clip.** One Canvas 2D renderer draws both the preview and the export, so the download matches what you see. The video uses `canvas.captureStream` and `MediaRecorder`; the PNG uses `toBlob`.
+
+**Where the code lives:**
+- Backend: [backend/app/services/ghost_service.py](backend/app/services/ghost_service.py) and [backend/app/services/ghost_moments.py](backend/app/services/ghost_moments.py)
+- Replay maths: [web/lib/ghost/](web/lib/ghost/)
+- UI: [web/components/ghost/](web/components/ghost/)
+- Spec: [docs/tickets/ghost-lap-2026-10.md](docs/tickets/ghost-lap-2026-10.md)
 
 ---
 
