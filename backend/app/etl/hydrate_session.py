@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -79,6 +80,15 @@ def _points_for(position: int | None, type_: SessionType) -> float:
 def _flag(value: Any) -> bool:
     """NaN-safe truthiness for OpenF1's boolean columns — ``bool(nan)`` is True."""
     return bool(pd.notna(value) and value)
+
+
+def _to_ms(seconds: Any) -> int | None:
+    """An OpenF1 duration in seconds as whole milliseconds; None when missing or not positive."""
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        return None
+    return int(round(value * 1000)) if math.isfinite(value) and value > 0 else None
 
 
 def _classification_status(rec: dict[str, Any]) -> str:
@@ -468,9 +478,7 @@ class SessionHydrator:
             if driver_id is None:
                 dropped_by_driver[drv] = dropped_by_driver.get(drv, 0) + 1
                 continue
-            lap_time_ms = (
-                int(round(float(dur) * 1000)) if not pd.isna(dur) and dur > 0 else None
-            )
+            lap_time_ms = _to_ms(dur)
             compound, tyre_life = compound_lookup.get(
                 (drv, int(lap_n)), (CompoundType.UNKNOWN, None)
             )
@@ -482,6 +490,11 @@ class SessionHydrator:
                 "driver_id": driver_id,
                 "lap_number": int(lap_n),
                 "lap_time_ms": lap_time_ms,
+                # Official sector times anchor the lap-delta alignment
+                # (src/lap_alignment.py) on cached laps.
+                "sector1_ms": _to_ms(lap.get("duration_sector_1")),
+                "sector2_ms": _to_ms(lap.get("duration_sector_2")),
+                "sector3_ms": _to_ms(lap.get("duration_sector_3")),
                 "compound": compound,
                 "tyre_life": tyre_life,
                 "is_pit_out": is_pit_out,
@@ -502,8 +515,8 @@ class SessionHydrator:
             rows=rows,
             conflict_cols=["session_id", "driver_id", "lap_number"],
             update_cols=[
-                "lap_time_ms", "compound", "tyre_life", "is_pit_out", "is_pit_in",
-                "date_start",
+                "lap_time_ms", "sector1_ms", "sector2_ms", "sector3_ms",
+                "compound", "tyre_life", "is_pit_out", "is_pit_in", "date_start",
             ],
         )
 
