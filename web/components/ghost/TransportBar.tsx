@@ -5,6 +5,8 @@ import { formatLapTime } from "@/lib/ghost/format";
 import type { TransportMarker } from "@/lib/ghost/replay";
 import type { ReplayClock } from "./useReplayClock";
 
+/** Native range thumb width; the track is inset by half of it at each end. */
+const THUMB_PX = 16;
 const RATES = [0.5, 1, 2] as const;
 
 interface Props {
@@ -90,19 +92,25 @@ export function TransportBar({ clock, duration, scrubEnd, markers = [], idPrefix
       </div>
 
       <div className="flex min-w-0 flex-[1_1_300px] flex-col gap-1">
-        <div className="relative h-4 text-[10px] uppercase tracking-[0.14em] text-white/60">
-          <label htmlFor={scrubId}>Lap progress</label>
-          {markers.map((m) => (
-            <span
-              key={m.label}
-              aria-hidden="true"
-              className="absolute top-0 -translate-x-1/2"
-              style={{ left: `${m.pct}%`, color: m.color }}
-            >
-              {m.label}
-            </span>
-          ))}
-        </div>
+        <label htmlFor={scrubId} className="text-[10px] uppercase tracking-[0.14em] text-white/60">
+          Lap progress
+        </label>
+        {markers.length > 0 ? (
+          <div aria-hidden="true" className="relative h-4 text-[10px] uppercase tracking-[0.14em]">
+            {markers.map((m) => (
+              <span
+                key={m.label}
+                className="absolute top-0 -translate-x-1/2"
+                style={{
+                  left: `calc(${THUMB_PX / 2}px + (100% - ${THUMB_PX}px) * ${Math.min(100, Math.max(0, m.pct)) / 100})`,
+                  color: m.color ?? "rgba(255,255,255,0.6)",
+                }}
+              >
+                {m.label}
+              </span>
+            ))}
+          </div>
+        ) : null}
         <input
           id={scrubId}
           type="range"

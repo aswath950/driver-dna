@@ -8,6 +8,7 @@ import {
   projectTrack,
   smoothstep,
   subPath,
+  tagPlacement,
   zoomBox,
 } from "./geometry";
 import { makePayload } from "./fixtures";
@@ -151,5 +152,25 @@ describe("blendBox / smoothstep", () => {
     expect(smoothstep(0.25)).toBeCloseTo(0.15625, 9);
     expect(smoothstep(-1)).toBe(0);
     expect(smoothstep(2)).toBe(1);
+  });
+});
+
+describe("tagPlacement", () => {
+  it("defaults to up-right and down-left for close cars", () => {
+    expect(tagPlacement(50, 50, false).side).toEqual({ h: "right", v: "up" });
+    expect(tagPlacement(50, 50, true).side).toEqual({ h: "left", v: "down" });
+  });
+  it("flips left near the right edge and right near the left edge", () => {
+    expect(tagPlacement(95, 50, false).side.h).toBe("left");
+    expect(tagPlacement(5, 50, true).side.h).toBe("right");
+  });
+  it("flips down near the top and up near the bottom", () => {
+    expect(tagPlacement(50, 5, false).side.v).toBe("down");
+    expect(tagPlacement(50, 95, true).side.v).toBe("up");
+  });
+  it("returns the matching transform", () => {
+    expect(tagPlacement(50, 50, false).transform).toBe("translate(22%, -150%)");
+    expect(tagPlacement(50, 50, true).transform).toBe("translate(-120%, 40%)");
+    expect(tagPlacement(99, 1, false).transform).toBe("translate(-120%, 40%)");
   });
 });
