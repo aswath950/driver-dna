@@ -223,13 +223,15 @@ def detect_moments(
    - `t_enter = min(T_a(f0), T_b(f0))` and `t_exit = max(T_a(f1), T_b(f1))`, both rounded to 3 dp.
 
    Two moments overlap when `f0 < other.end_fraction and other.start_fraction < f1`. Moments that only touch at an endpoint do not overlap.
-8. **Opening.** Over the grid points with `f ≤ 0.15`, take `j = argmax |gap|` (the first maximum) and `v = gap[j]`. If `|v| > 0.05`, add an opening moment:
-   - span: from 0 to `f1 = min(1, (groups[0].last_m + 110) / L)`, or to 0.15 when there are no groups
+8. **Opening.** If there is at least one corner and `f_open = min(1, cs[0].m / L) > 0`, take `v = g(f_open)`, the gap at the first corner. If `|v| > 0.05`, add an opening moment:
+   - span: from 0 to `f_open`
    - leader: `"b"` if `v < 0`, else `"a"`
-   - title: `corner_label(0, f1, "Turn 1")`
-   - headline: `f"{leader_name} leads by {abs(v):.2f}s into Turn 1"`
+   - title: `f"Line to Turn {cs[0].label}"`
+   - headline: `f"{leader_name} leads by {abs(v):.2f}s into Turn {cs[0].label}"`
    - gainer: the leader; swing: `|v|`
    - stat: `"Speed at the line"`, with `round(speed_a[0])` and `round(speed_b[0])`
+
+   Then, if the first zone straddles Turn 1 (`zones[0].f0 < f_open < zones[0].f1`), clip it so it measures only what happens after Turn 1 and cannot overlap the opening: set `zones[0].f0` to the opening's stored (4 dp) `end_fraction`, and recompute `zones[0].change = g(f1) − g(f0)`. Using the stored value matters: with the unrounded `f_open` the overlap test sees a 1e-5 overlap and wrongly drops the zone. With no corners there is no opening.
 9. **Ranked zones.** The zones with `|change| ≥ 0.03`, sorted by `|change|` descending. The sort must be stable.
 10. **Gains.** Walk the ranked zones and skip any that overlap a chosen moment. Take up to 2.
     - gainer: `"a"` if `change > 0`, else `"b"`
@@ -251,7 +253,7 @@ The reference prototype is the "story chapters" section of `prep_ghost_data.py`.
 **Acceptance.**
 
 - `backend/tests/services/test_ghost_moments.py` loads `backend/tests/fixtures/ghost/aus_2026_q_rus_nor.json` (2026 Australian GP qualifying, Russell vs Norris, FastF1-aligned laps). It asserts that `[{kind, gainer, headline}]` equals the fixture's `expected`:
-  - `Norris leads by 0.15s into Turn 1`
+  - `Norris leads by 0.14s into Turn 1`
   - `Russell gains 0.16s through Turns 3–5`
   - `Russell gains 0.14s through Turns 6–8`
   - `Norris claws back 0.13s from Turns 13–14 to the line`
@@ -259,7 +261,7 @@ The reference prototype is the "story chapters" section of `prep_ghost_data.py`.
   It also checks every field of every moment: types, rounding, `t_enter < t_exit`, no overlaps, and chronological order.
 - Synthetic tests cover:
   - identical laps → `[]`
-  - no corners → only opening and comeback, both with their fallbacks
+  - no corners → no opening; only the comeback, with its fallback label
   - the 0.05 s opening threshold is exclusive
   - `f_peak ≥ 0.97` → no comeback
   - an overlapping comeback is skipped
