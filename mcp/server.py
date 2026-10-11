@@ -34,7 +34,6 @@ Add to Claude Desktop (claude_desktop_config.json):
 
 from __future__ import annotations
 
-import json
 import pathlib
 import sys
 
@@ -45,6 +44,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from mcp.server.fastmcp import FastMCP
+from circuit_venues import coerce_circuit_key, load_circuits, resolve_circuit_name
 from openf1 import OpenF1Client
 from viz import (
     _build_time_delta_fig,
@@ -55,9 +55,10 @@ from viz import (
 )
 
 # Circuit XY coordinates for the Track Map visualisation — loaded once at startup.
-# Keys match the race_name strings used in OpenF1 (e.g. "Italian Grand Prix").
-_CIRCUITS_PATH = pathlib.Path(__file__).parent.parent / "data" / "circuits.json"
-CIRCUITS: dict = json.loads(_CIRCUITS_PATH.read_text()) if _CIRCUITS_PATH.exists() else {}
+# Keyed by GP name (e.g. "Italian Grand Prix") for the original 24 venues and by
+# OpenF1 circuit_short_name for newer ones; entries carry circuit_key + locations.
+# Look entries up with resolve_circuit_name, not by race_name.
+CIRCUITS: dict = load_circuits()
 
 N_POINTS = 200
 VALID_CHANNELS = {"Speed", "Throttle", "Brake", "Time Delta", "Track Map"}
@@ -67,8 +68,10 @@ mcp = FastMCP("driver-dna-telemetry")
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
-def _resolve_session(year: int, race_name: str, session_type: str) -> tuple[int, OpenF1Client]:
-    """Return (session_key, client) for the given year / race_name / session_type."""
+def _resolve_session_row(
+    year: int, race_name: str, session_type: str
+) -> tuple[pd.Series, OpenF1Client]:
+    """Return (OpenF1 session row, client) for the given year / race_name / session_type."""
     client = OpenF1Client(mode="historical")
     sessions = client.get_sessions(year, race_name)
     if sessions.empty:
@@ -86,7 +89,13 @@ def _resolve_session(year: int, race_name: str, session_type: str) -> tuple[int,
             f"Session '{session_type}' not found for '{race_name}' {year}. "
             f"Available sessions: {available}"
         )
-    return int(match.iloc[0]["session_key"]), client
+    return match.iloc[0], client
+
+
+def _resolve_session(year: int, race_name: str, session_type: str) -> tuple[int, OpenF1Client]:
+    """Return (session_key, client) for the given year / race_name / session_type."""
+    row, client = _resolve_session_row(year, race_name, session_type)
+    return int(row["session_key"]), client
 
 
 def _acronym_map(drivers_df: pd.DataFrame) -> dict[int, str]:
@@ -308,7 +317,8 @@ def get_channel_comparison(
             f"Invalid channel '{channel}'. Must be one of: {sorted(VALID_CHANNELS)}"
         )
 
-    session_key, client = _resolve_session(year, race_name, session_type)
+    session_row, client = _resolve_session_row(year, race_name, session_type)
+    session_key = int(session_row["session_key"])
     laps_df = client.get_laps(session_key)
     drivers_df = client.get_drivers(session_key)
 
@@ -328,7 +338,12 @@ def get_channel_comparison(
             raise ValueError(f"No telemetry for driver {driver_b} ({acr_b}).")
 
         if channel == "Track Map":
-            circuit = CIRCUITS.get(race_name, {})
+            circuit_name = resolve_circuit_name(
+                CIRCUITS,
+                circuit_key=coerce_circuit_key(session_row.get("circuit_key")),
+                meeting_name=race_name,
+            )
+            circuit = CIRCUITS.get(circuit_name, {}) if circuit_name else {}
             if circuit:
                 data_a["x"] = circuit.get("x")
                 data_a["y"] = circuit.get("y")
