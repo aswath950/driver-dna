@@ -150,6 +150,7 @@ export function StoryView({ payload, sessionLabel }: GhostViewProps) {
               index={ins}
               a={a}
               b={b}
+              hasCornerMap={payload.track.corners.length > 0}
               paused={pausedAt >= 0}
               onContinue={clock.play}
               onReplay={() => goTo(ins)}
