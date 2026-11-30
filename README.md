@@ -1,14 +1,14 @@
 # Driver DNA — F1 Telemetry Platform
 
-> A full-stack F1 analytics platform built end-to-end by one engineer:
-> async Python backend (REST + GraphQL over Postgres), Next.js 14 client,
-> five distinct agentic-AI patterns, XGBoost driver classifier with SHAP
-> explainability, idempotent ETL, Postgres-backed telemetry cache, and
-> three CI workflows. Built as a portfolio piece to showcase
-> generalist-SDE + agentic-AI breadth in one shippable codebase.
+> A full-stack F1 analytics platform built end-to-end by one engineer.
+> The Next.js 14 dashboard compares telemetry and replays two drivers' fastest
+> laps, backed by FastAPI, GraphQL, and a Postgres telemetry cache. The repo
+> includes five agentic-AI patterns, an XGBoost classifier with SHAP
+> explainability in Streamlit, idempotent ETL, and five CI workflows.
+> Built as a portfolio for full-stack and agentic-AI engineering.
 
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
 ![GraphQL](https://img.shields.io/badge/Strawberry-GraphQL-FF66B3?logo=graphql&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-14-000?logo=next.js&logoColor=white)
 ![Postgres](https://img.shields.io/badge/Postgres-16-336791?logo=postgresql&logoColor=white)
@@ -24,120 +24,143 @@
 2. **Backend** — Postgres + FastAPI REST (`/api/v1` with RFC 7807 errors,
    opaque cursor pagination, OpenAPI 3.1) co-hosted with Strawberry GraphQL
    (`/graphql` with N+1-killing DataLoaders).
-3. **Frontend** — Next.js 14 App Router web client (RSC, Plotly, SSE chat)
-   **plus** the legacy Streamlit dashboard — both served by the same `src/`
-   Python library.
-4. **Telemetry cache** — Raw car telemetry stored per-lap in Postgres (columnar
-   JSONB), served from DB on repeat requests — **28× faster** compare loads vs.
-   live OpenF1 calls.
+3. **Frontend** — Next.js 14 App Router web client with interactive telemetry,
+   Ghost Lap Replay, and SSE chat. The standalone Streamlit dashboard shares
+   Python code with the FastAPI backend.
+4. **Telemetry cache** — Raw car telemetry stored per lap in Postgres as
+   columnar JSONB, then reused by comparison, corner analysis, and replay.
 
 ---
 
 ## At a glance
 
-- **8** alembic migrations · **14** application tables · **18** indexes (10
+- **9** Alembic migrations · **14** application tables · **18** secondary indexes (10
   query-path + 8 unique-constraint)
-- **38** production REST endpoints under `/api/v1`
+- **38** production REST operations under `/api/v1`
   — 10 reads · 10 analytics · 5 AI · 4 me · 8 pipeline · 1 featured
 - **GraphQL** schema with 12 query fields + 9 object types + 2 enums + per-request DataLoaders
 - **5 agentic-AI patterns** — Reflexion · RAG · Structured Output ·
   Single-shot XAI · SSE-streamed ReAct
-- **320 tests** — 157 backend (modern stack) + 163 legacy (`src/` + Streamlit)
+- **3 test suites** — backend pytest, shared Python and Streamlit pytest, web Vitest
 - **5 GitHub Actions** workflows (legacy CI · backend CI · web CI ·
-  Docker build → GHCR · LLM eval with PR comment)
+  Docker build → GHCR · offline LLM eval)
 - **4 documented deploy paths** — local dev · Vercel+Railway · self-host VPS · Streamlit Cloud
 
-**Live demo:** _(URL available after deploy)_
-
-**Quick links:** [Skills demonstrated](#skills-demonstrated) ·
+**Quick links** · [Dashboard previews](#dashboard-previews) ·
+[Skills demonstrated](#skills-demonstrated) ·
 [Architecture](#architecture) · [Feature tour](#feature-tour) ·
 [Get Started](#get-started) · [Deployment](#deployment) · [Testing](#testing)
 
 ---
 
+## Dashboard previews
+
+Both views use George Russell and Lando Norris's fastest laps from 2026
+Australian Grand Prix qualifying, served from the local Postgres telemetry cache.
+
+### Race Dashboard — fastest-lap telemetry comparison
+
+Select two drivers and a channel. **Speed + Time Delta** stacks the speed traces
+above the cumulative gap on the same lap-distance axis. **Ghost lap replay**
+opens the same driver pair in the replay dashboard.
+
+![Race Dashboard comparing Russell and Norris with speed traces and a cumulative time delta chart](docs/images/race-telemetry.png)
+
+### Ghost Lap Replay — Cockpit + Analyst
+
+Scrub the lap to follow both cars, their sector splits and cockpit gauges, and
+the mini-sector winners on the track map. The lower traces update their playheads
+with the replay. Broadcast and Story use the same paired telemetry, and **Share
+clip** exports a vertical video or PNG.
+
+![Ghost Lap Replay paused during Russell versus Norris, with two cockpits, a track dominance map, transport controls, and telemetry traces](docs/images/ghost-lap-cockpit.png)
+
+---
+
 ## Get Started
 
-Two paths: three terminals manually, or `make dev`.
+The web app needs Next.js, FastAPI, and PostgreSQL. pgAdmin, the metrics stack,
+and Streamlit can run alongside them.
 
 ### Prerequisites
 
 | Tool | Version | Why |
 |---|---|---|
 | Python | 3.13 | Backend + legacy `src/` |
-| Node | 20 | Next.js 14 |
-| Docker + docker-compose | latest | Postgres · pgAdmin · metrics stack |
-| `psql` | 16 | Inspect DB / EXPLAIN |
-| `npm` (or `pnpm`) | latest | Web deps |
+| Node.js | 22+ for pnpm 11. Web CI uses Node 20 with npm | Next.js 14 |
+| Docker + Compose v2 | Installed and running | Postgres · optional pgAdmin and metrics stack |
+| npm | Bundled with Node.js | Installs the web dependencies from the committed lockfile |
+| `psql` and `jq` | Optional | Inspect Postgres and format smoke-check output |
 
-One-shot verification:
-`python --version && node --version && docker --version && psql --version`.
+### First-time setup
+
+From the repository root, create the backend virtual environment and install
+the web dependencies before running migrations.
+
+```bash
+python3.13 -m venv backend/.venv
+backend/.venv/bin/python -m pip install -e './backend[dev]'
+test -f backend/.env || cp backend/.env.example backend/.env
+test -f web/.env.local || cp web/.env.example web/.env.local
+(cd web && npm ci)
+```
+
+Set `OPENAI_API_KEY` in `backend/.env` to enable AI calls. The telemetry
+and replay views use Postgres and fetch missing samples from OpenF1.
+Set `PIPELINE_ADMIN_TOKEN` to enable the job buttons on the Pipeline page.
+Both env templates target localhost.
+The Makefile web targets use pnpm 11.5.0 and the committed pnpm lockfile.
 
 ### Three-terminal local dev
 
-#### Terminal 1 — Postgres + pgAdmin
+#### Terminal 1 — PostgreSQL and migrations
 
 ```bash
-make db
+docker compose up -d --wait postgres
+(cd backend && .venv/bin/alembic upgrade head)
 ```
 
-Starts Postgres on `:5432` and pgAdmin on `:5050`. Wait until the command returns to
-the prompt, then run migrations (first time only, or after pulling new changes):
+PostgreSQL listens on port 5432. Re-run the Alembic command after pulling
+migration changes. `make migrate` also attempts to seed FastF1 corners for
+circuits already in the database.
+
+To load a first weekend with qualifying for the dashboard preview, run from
+the repository root:
 
 ```bash
-make migrate
+make hydrate YEAR=2026 GP='Australian Grand Prix' SESSION=Q
 ```
 
-This runs `alembic upgrade head` and seeds circuit corner data from FastF1.
-
-To inspect the database later: open `http://localhost:5050` (login:
-`admin@example.com` / `admin`), add a server with host `postgres`, port `5432`,
-username `dna`, password `dna`.
+For a race and standings, hydrate `SESSION=R` too, then run
+`make refresh-stats SEASON=2026`. To seed the default set of race sessions,
+run `bash backend/scripts/hydrate_initial_data.sh` from the repository root.
+Hydration reads OpenF1 and attempts to seed missing corners from FastF1.
+Use `make db` to also start pgAdmin at <http://localhost:5050>, then set up a
+connection using host `postgres`, port `5432`, and the local Compose credentials.
 
 #### Terminal 2 — FastAPI Backend
 
 ```bash
 cd backend
-
-# First time only: create virtualenv and install deps
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-
-# First time only: copy env file and add your OpenAI key (required for /ai/* endpoints)
-cp .env.example .env
-# Edit .env and set OPENAI_API_KEY=sk-...
-
-# First time only: seed real race data
-bash scripts/hydrate_initial_data.sh
-
-# Start the server (every time)
-.venv/bin/uvicorn app.main:app --reload --reload-include="*.env" --port 8000
+.venv/bin/python -m uvicorn app.main:app --reload --reload-include='*.env' --port 8000
 ```
 
 Confirm the server is up:
 
 ```bash
-curl localhost:8000/healthz   # → {"status":"ok","env":"local","version":"1.0.0"}
+curl -fsS http://localhost:8000/healthz
+# {"status":"ok","env":"local","version":"1.0.0","db":"ok"}
 ```
 
-Swagger UI is at `http://localhost:8000/docs`.
-
-> **Note** — `hydrate_initial_data.sh` seeds a handful of real race weekends so
-> the Race Dashboard has data to show. Skip it and the GP dropdowns will list all
-> races from the OpenF1 calendar but mark them "hasn't been downloaded yet". Use
-> the Pipeline → Download Dataset page to hydrate individual races later.
+The probe queries PostgreSQL and returns HTTP 503 with `status: "unavailable"`
+and `db: "error"` if it cannot connect. Swagger UI is at
+<http://localhost:8000/docs>.
 
 #### Terminal 3 — Next.js Web
 
 ```bash
 cd web
-
-# First time only: install dependencies and copy env file
-pnpm install
-cp .env.example .env.local
-# .env.local defaults already point to localhost:8000 — no edits needed for local dev
-
-# Start the dev server (every time)
-pnpm dev
+npm run dev
 ```
 
 The web app is ready at `http://localhost:3000`.
@@ -145,23 +168,27 @@ The web app is ready at `http://localhost:3000`.
 #### Smoke-check after startup
 
 ```bash
-curl localhost:8000/healthz                          # backend alive
-curl localhost:8000/api/v1/seasons | jq '.data[0]'   # DB has data
+curl -fsS http://localhost:8000/healthz
+curl -fsS http://localhost:8000/api/v1/seasons | jq '.data[].year'
 ```
 
 Then in the browser:
 
-- `http://localhost:3000` — landing page shows event cards
-- `http://localhost:3000/race` — Race Dashboard: select a year, pick a GP, pick a
-  session, click Load
-- `http://localhost:3000/pipeline` — Pipeline admin: Download Dataset, Fetch
-  Telemetry, Train (set `PIPELINE_ADMIN_TOKEN` in `backend/.env`, then paste it
-  into the page's Admin token field)
+- <http://localhost:3000> shows the featured session, calendar, and standings
+  as data becomes available.
+- <http://localhost:3000/race> lets you select a year, Grand Prix, and loaded
+  session. Open **Ghost lap replay** from the fastest-lap comparison after
+  selecting two drivers.
+- <http://localhost:3000/pipeline> provides session hydration and telemetry
+  prefetch. Paste the configured pipeline admin token into **Admin token**
+  and click **Verify** before starting a job.
 
 #### (Optional) Terminal 4 — legacy Streamlit
 
 ```bash
-streamlit run streamlit_app.py                    # → http://localhost:8501
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m streamlit run streamlit_app.py  # http://localhost:8501
 ```
 
 #### (Optional) Metrics dashboard — Prometheus + Grafana
@@ -170,7 +197,7 @@ A time-series monitoring stack for the Postgres container, kept behind a
 docker-compose `monitoring` profile so it stays out of the default `up`:
 
 ```bash
-make monitoring                                   # or: docker compose --profile monitoring up -d
+make monitoring
 ```
 
 Pipeline: `postgres → postgres_exporter (:9187) → Prometheus (:9090) → Grafana (:3001)`.
@@ -186,14 +213,16 @@ time; pgAdmin browses rows and runs ad-hoc SQL.
 
 ### One-command alternative — Makefile
 
-The repo root [Makefile](Makefile) wraps the most common commands:
+The repo root [Makefile](Makefile) wraps the common commands. After first-time
+setup and migrations, `make dev` starts PostgreSQL, pgAdmin, the API, and
+the web server. The web targets expect pnpm 11 on PATH.
 
 ```bash
-make dev             # full stack: postgres + pgAdmin + backend + web in one shot
+make dev             # start the local stack with existing dependencies and schema
 
 # Or bring up pieces individually:
 make db              # docker compose up -d postgres pgadmin (:5432 + :5050)
-make backend-install # python -m venv backend/.venv && pip install -e backend[dev]
+make backend-install # create backend/.venv and install backend dependencies
 make backend         # uvicorn dev server on :8000
 make backend-test    # full pytest suite
 make migrate         # alembic upgrade head + seed circuit corners (YEAR= optional)
@@ -217,49 +246,54 @@ make monitoring-down # stop the metrics stack
 | `backend/.env` | `DATABASE_URL_SYNC` | `postgresql+psycopg://dna:dna@localhost:5432/driver_dna` | Alembic (sync) |
 | _env only_ | `TEST_DATABASE_URL` · `TEST_DATABASE_URL_SYNC` | the two above with a `_test` suffix on the DB name | Where `pytest` runs. Auto-created and migrated; never the dev DB (the suite truncates) |
 | `backend/.env` | `OPENAI_API_KEY` | _empty_ | Required for `/api/v1/ai/*` |
-| `backend/.env` | `OPENF1_BASE_URL` | `https://api.openf1.org/v1` | Rarely changed |
-| `backend/.env` | `CORS_ORIGINS` | `http://localhost:3000` | Comma-sep allow-list (include `https://*.vercel.app` in prod) |
-| `backend/.env` | `COOKIE_SECRET` | `dev-secret-change-me` | Future-proof; not currently signing |
+| `backend/.env` | `OPENF1_BASE_URL` | `https://api.openf1.org/v1` | Base URL for the Pipeline Grand Prix schedule endpoint |
+| `backend/.env` | `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated list of exact browser origins, including the production and any preview URLs |
+| `backend/.env` | `COOKIE_SECRET` | `dev-secret-change-me` | Reserved for future cookie signing |
 | `backend/.env` | `RATE_LIMIT_PER_MIN` | `10` | AI requests per client IP per minute on `/api/v1/ai/*` → 429 + `Retry-After` (`0` disables) |
 | `backend/.env` | `AI_DAILY_BUDGET_USD` | `2.0` | Pauses `/api/v1/ai/*` (503) once the last 24h of OpenAI spend in `llm_audit` reaches it (`0` disables) |
-| `backend/.env` | `TRUSTED_PROXY_IP_HEADER` | _empty_ | Header your reverse proxy sets to the real client IP, used as the rate-limit key — `X-Real-IP` on Railway. Leave empty when nothing proxies the API |
+| `backend/.env` | `TRUSTED_PROXY_IP_HEADER` | _empty_ | Client IP header supplied by your reverse proxy for rate limiting. Leave empty for direct connections |
 | `backend/.env` | `PIPELINE_ADMIN_TOKEN` | _empty_ | Enables the pipeline job routes (hydrate · fetch-telemetry · train); send it as `X-Admin-Token`. Empty = those routes return 404 |
+| `backend/.env` | `PIPELINE_JOB_TIMEOUT_S` · `PIPELINE_LOCK_PATH` | `3600` · temp directory lock | Maximum duration and shared lock file for admin jobs |
 | `backend/.env` | `ENV` | `local` | `local` / `preview` / `prod` (toggles cookie attrs) |
 | `web/.env.local` | `NEXT_PUBLIC_API_BASE` | `http://localhost:8000` | Browser-visible API URL (SSE chat) |
 | `web/.env.local` | `API_BASE_INTERNAL` | `http://localhost:8000` | Server-side RSC fetch URL |
-| `web/.env.local` | `NEXT_PUBLIC_GRAPHQL_URL` | `http://localhost:8000/graphql` | GraphQL endpoint |
+| `web/.env.local` | `NEXT_PUBLIC_GRAPHQL_URL` | `http://localhost:8000/graphql` | Public GraphQL endpoint for clients. The Next.js app uses REST |
 | `web/.env.local` | `FEATURE_RADAR` · `FEATURE_MYSTERY_DRIVER` · `FEATURE_RACE` · `FEATURE_PIPELINE` | _unset_ | One operator switch per top-level section. Set to `FALSE` to hide a section from the nav and block its routes; shown unless `FALSE` (unset/`TRUE` = shown). Server-side, read at runtime (takes effect at deploy/boot — no rebuild). |
 
 ### Smoke-check checklist
 
-After bring-up, in order:
+Run these from a terminal after starting the services. The seasons and standings
+responses can be empty until you hydrate data and refresh stats.
 
 ```bash
 # 1. Backend up?
-curl -s localhost:8000/healthz                                # {"status":"ok",...}
+curl -fsS http://localhost:8000/healthz
 
 # 2. v1 endpoint live + envelope working?
-curl -s localhost:8000/api/v1/seasons | jq '.data | length'   # > 0
+curl -fsS http://localhost:8000/api/v1/seasons | jq '.data | length'
 
 # 3. GraphQL alive?
-curl -s -X POST localhost:8000/graphql \
-  -d '{"query":"{ seasons(first:3) { year } }"}'              # 3 years back
+curl -fsS http://localhost:8000/graphql \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"{ seasons(first:3) { year } }"}'
 
 # 4. Standings populated?
-curl -s 'localhost:8000/api/v1/standings?season=2024' | jq '.[0].driver.code'
+curl -fsS 'http://localhost:8000/api/v1/standings?season=2026' | jq '.[0].driver.code'
 
 # 5. Cookie issued?
 curl -is localhost:8000/api/v1/me | grep -i set-cookie        # dna_sid=...
 
-# 6. Telemetry cache status?
-curl -s 'localhost:8000/api/v1/pipeline/telemetry-status?session_id=73'
-# {"session_id":73,"fetched_at":"2024-05-26T15:00:00Z"} or {"fetched_at":null}
+# 6. Telemetry cache status. Use the ID from the loaded session's URL.
+SESSION_ID=4
+curl -fsS "http://localhost:8000/api/v1/pipeline/telemetry-status?session_id=${SESSION_ID}"
+# fetched_at is an ISO timestamp or null
 ```
 
 Then in the browser:
 
 - <http://localhost:3000> — landing should list event cards
-- <http://localhost:3000/race/1> — leaderboard renders + chat input visible
+- <http://localhost:3000/race> — select a loaded session to open its leaderboard
+  and fastest-lap comparison
 - <http://localhost:3000/pipeline> — Pipeline admin: hydrate, fetch telemetry, train (needs `PIPELINE_ADMIN_TOKEN`)
 - <http://localhost:8000/docs> — Swagger UI for every endpoint
 - <http://localhost:8000/graphql> — GraphiQL (local only)
@@ -276,8 +310,9 @@ in the code. Every claim links to the file that proves it.
 
 ### Backend engineering — Python, async, API design
 
-- **Async Python end-to-end** — FastAPI 0.115 + SQLAlchemy 2.0 async +
-  asyncpg; no sync escape hatches in the request path —
+- **Async Python request path** — FastAPI + SQLAlchemy 2.0 async +
+  asyncpg. Blocking OpenF1 requests run off the event loop, and the
+  Pipeline executes ETL in subprocesses —
   [backend/app/main.py](backend/app/main.py),
   [backend/app/db/session.py](backend/app/db/session.py)
 - **REST contract design** — RFC 7807 `application/problem+json` error
@@ -300,8 +335,8 @@ in the code. Every claim links to the file that proves it.
 
 ### Database engineering — Postgres, modelling, performance
 
-- **3NF schema** — 12 application tables + 2 audit tables, 3 ENUM
-  types, 18 indexes (10 query-path + 8 unique-constraint), pgcrypto
+- **Postgres schema** — 14 application tables, 3 enum types, 18 secondary
+  indexes (10 query-path + 8 unique-constraint), pgcrypto
   UUID defaults; JSONB used for telemetry samples, saved-analysis
   payloads, and circuit corner geometry —
   [backend/app/db/models.py](backend/app/db/models.py)
@@ -310,16 +345,15 @@ in the code. Every claim links to the file that proves it.
   composite index on leaderboard ordering —
   [backend/alembic/versions/0002_indexes.py](backend/alembic/versions/0002_indexes.py)
 - **Idempotent real-data ETL** — hydrates season → circuit → event →
-  teams → drivers → sessions → laps → results from live OpenF1 data in
-  one transaction via `INSERT ... ON CONFLICT DO UPDATE`; re-running is
-  a true no-op —
+  teams → drivers → sessions → laps → results from OpenF1 data in
+  one transaction via `INSERT ... ON CONFLICT DO UPDATE`. Re-runs can
+  refresh data and backfill timings without duplicating session rows —
   [backend/app/etl/hydrate_session.py](backend/app/etl/hydrate_session.py)
-- **8 reversible Alembic migrations** — every migration must apply on
+- **9 reversible Alembic migrations** — every migration must apply on
   a fresh Postgres service container in CI; ENUM duplication trap
   documented in the migration runbook — [backend/alembic/versions/](backend/alembic/versions/)
 - **JSONB for columnar telemetry** — parallel sample arrays
-  (`speed[]`, `throttle[]`, …) reconstructed into a DataFrame in one
-  read; 28× faster than re-fetching OpenF1 —
+  (`speed[]`, `throttle[]`, …) reconstructed into a DataFrame in one read —
   [backend/app/services/telemetry_compute.py](backend/app/services/telemetry_compute.py)
 
 ### Frontend engineering — TypeScript, React, streaming
@@ -327,9 +361,10 @@ in the code. Every claim links to the file that proves it.
 - **Next.js 14 App Router** — RSC-first for SEO and low-JS landing
   pages; client islands only where they earn it (Plotly, SSE chat) —
   [web/app/](web/app/)
-- **Strongly typed end-to-end** — TypeScript `strict: true`; types
-  generated from `/openapi.json` via `openapi-typescript`; `tsc
-  --noEmit` enforced in CI — [web/lib/api-types.ts](web/lib/api-types.ts)
+- **Typed API clients** — TypeScript `strict: true` and `tsc --noEmit` in CI.
+  Most contracts come from `openapi-typescript`. Ghost Lap uses a TypeScript
+  mirror of the backend payload —
+  [web/lib/api-types.ts](web/lib/api-types.ts) · [Ghost Lap types](web/lib/ghost/types.ts)
 - **Streaming UI** — native `fetch` `ReadableStream` consumes
   SSE-framed events (`token`, `tool_call`, `tool_result`, `done`,
   `error`); tool decisions and tokens render live —
@@ -337,8 +372,8 @@ in the code. Every claim links to the file that proves it.
 - **Anonymous-session cookie forwarding** — RSC server fetches
   propagate `dna_sid` so server-rendered pages still attribute to the
   visitor's session — [web/lib/api.ts](web/lib/api.ts)
-- **Bundle discipline** — Plotly (~3 MB) lazy-loaded via
-  `next/dynamic` with `ssr: false`; landing ships under 90 kB JS
+- **Bundle discipline** — Plotly is lazy-loaded with `next/dynamic` where the
+  analytical charts need it.
 
 ### Agentic AI — five distinct patterns, observable, evaluated
 
@@ -352,14 +387,14 @@ in the code. Every claim links to the file that proves it.
   schema-validated tool args, streamed back over SSE event types
   `token`/`tool_call`/`tool_result`/`done`/`error` —
   [backend/app/llm/sse.py](backend/app/llm/sse.py)
-- **LLM observability + cost tracking** — every call writes one
+- **LLM observability + cost tracking** — the backend records each model call in
   `llm_audit` row with input/output tokens, latency, USD cost
   (gpt-4o-mini price table applied at insert), feature name, and the
   originating `user_session_id` — [backend/app/llm/audit.py](backend/app/llm/audit.py)
-- **Offline evaluation framework** — RAG self-match rate (100%),
-  retrieval margin (0.0091), Report-Card schema compliance, per-
-  feature token/cost dashboard — [src/eval_llm.py](src/eval_llm.py),
-  CI workflow [.github/workflows/eval.yml](.github/workflows/eval.yml)
+- **LLM evaluations** — offline RAG self-match, retrieval margin, and cost
+  reporting. Live evals for Report Card and Reflexion run with `--live`
+  and an OpenAI key. [Evaluation script](src/eval_llm.py) ·
+  [Offline CI workflow](.github/workflows/eval.yml)
 - **MCP server** — 4 stdio tools (`list_sessions`, `list_drivers`,
   `get_fastest_lap_data`, `get_channel_comparison`) exposed to any
   MCP-compatible host (Claude Desktop, MCP Inspector) — [mcp/server.py](mcp/server.py)
@@ -383,9 +418,9 @@ in the code. Every claim links to the file that proves it.
 
 ### Performance & caching
 
-- **Postgres-backed telemetry cache** — 28× speedup vs. live OpenF1
-  (~50 ms cached vs. ~1 400 ms live); write-through on cache miss;
-  proactive pre-warm via SSE-streamed CLI or admin page —
+- **Postgres-backed telemetry cache** — the compare service commits
+  best-effort write-through on cache misses. The prefetch CLI can fill a
+  session in advance, with progress streamed from the Pipeline admin page —
   [backend/app/services/telemetry_compute.py](backend/app/services/telemetry_compute.py)
 - **N+1 regression guard** — SQLAlchemy `before_cursor_execute` event
   listener counts SELECTs per request; CI fails if a nested GraphQL
@@ -396,8 +431,8 @@ in the code. Every claim links to the file that proves it.
 
 ### Testing strategy
 
-- **320 tests across two suites** — 157 backend (pytest 8) + 163
-  legacy (`src/` + Streamlit); both required to pass before merge
+- **Three automated suites** — backend pytest, shared Python and Streamlit
+  pytest, plus web Vitest covering SSE, routing, and Ghost Lap replay logic.
 - **Mocking without flakes** — OpenAI is mocked via a queue-fake
   fixture (tests enqueue canned responses including streaming
   chunks); OpenF1 is replayed from a recorded snapshot or mocked via
@@ -423,9 +458,8 @@ in the code. Every claim links to the file that proves it.
   [eval.yml](.github/workflows/eval.yml)
 - **Postgres service container in CI** — `alembic upgrade head` must
   succeed on a fresh DB on every push
-- **OpenAPI snapshot gate** — CI asserts
-  `openapi.json["openapi"].startswith("3.1")` so we never silently
-  regress to 3.0
+- **OpenAPI version check** — backend CI checks that the generated spec
+  uses OpenAPI 3.1.
 - **Multi-stage Docker build**, image published to GHCR on `main` —
   [Dockerfile](Dockerfile) · [.github/workflows/docker.yml](.github/workflows/docker.yml)
 - **Four documented deploy paths** — Vercel+Railway (recommended),
@@ -450,9 +484,10 @@ in the code. Every claim links to the file that proves it.
 
 ### Security
 
-- **Anonymous-session layer** — UUID cookie issued on first hit,
-  `HttpOnly`, `SameSite=Lax` locally / `None; Secure` in prod; no
-  sign-up, no PII collected — [backend/app/core/sessions.py](backend/app/core/sessions.py)
+- **Anonymous-session layer** — UUID cookie issued on the first eligible
+  request, with `HttpOnly`, `SameSite=Lax` locally, and `None; Secure` in
+  production. The session stores the request's user agent and language.
+  [Session middleware](backend/app/core/sessions.py)
 - **Ownership checks on writes** — saved analyses delete-by-id only
   succeeds if the cookie matches the row's `user_session_id`
 - **Parameterised SQL throughout** — SQLAlchemy ORM/core only; no
@@ -493,7 +528,9 @@ Three views: system, request lifecycle, and entity-relationship.
 ```mermaid
 flowchart LR
     User([Browser]) -->|HTTPS| Vercel["Next.js 14<br/>App Router · RSC + Plotly"]
-    Vercel -->|REST /api/v1<br/>GraphQL /graphql<br/>SSE chat stream| Railway["FastAPI<br/>+ Strawberry GraphQL"]
+    Vercel -->|Server-side REST| Railway["FastAPI<br/>+ Strawberry GraphQL"]
+    User -->|Browser REST and SSE chat| Railway
+    APIClients["API clients"] -->|REST or GraphQL| Railway
     Railway -->|asyncpg| PG[("Postgres 16<br/>14 tables · 18 indexes")]
     Railway -->|OpenAI SDK| OAI[OpenAI<br/>gpt-4o-mini]
     Railway -->|requests| OF1[OpenF1 REST]
@@ -546,19 +583,15 @@ erDiagram
 
 ### Why this shape
 
-**Why a shared `src/` library.** All three Python frontends — Streamlit, the
-FastAPI backend, and the MCP server — consume the same race-engine /
-OpenF1 / LLM modules. One bug fix benefits every frontend; no copy-paste.
-The shared lib pre-dates the backend and was kept intentionally
-import-stable, with `sys.path` wiring centralised in
+**Why a shared `src/` library.** FastAPI and Streamlit share analytics and
+telemetry code. The standalone MCP server imports the OpenF1 client and
+telemetry helpers directly. The backend's import setup lives in
 [backend/app/__init__.py](backend/app/__init__.py).
 
-**Why REST and GraphQL.** REST is the contract for Next.js RSC fetches,
-the OpenAPI-generated TypeScript client, the MCP server, and any future
-integrator. GraphQL is for graph-shaped queries (event → sessions →
-results → drivers in one round-trip) where DataLoaders guarantee a
-constant number of SQL statements. Both routes reuse the same Phase 6
-repositories — zero duplicate SQL.
+**Why REST and GraphQL.** Next.js uses the versioned REST API for both server
+and browser requests. GraphQL offers nested slices such as event → sessions →
+results → drivers in one round trip. DataLoaders batch nested reads, and
+both API surfaces reuse the same repositories.
 
 **Why cursor pagination over offset.** Stable order across pages, no
 `OFFSET 1000000` slowdowns. Opaque base64url cursor encodes
@@ -573,11 +606,11 @@ they only echo what the server returned. See
 | Layer | Tools | Why |
 |---|---|---|
 | **Frontend** | Next.js 14 App Router · React 18 · Tailwind · Plotly.js · TypeScript strict | RSC for SEO + low-JS landing pages; Plotly for visual parity with Streamlit; types generated from `/openapi.json` |
-| **Backend** | FastAPI 0.115 · Strawberry GraphQL · SQLAlchemy 2.0 async · Alembic · Pydantic v2 · structlog | Async stack throughout; OpenAPI 3.1 out-of-the-box; one factory in [app/main.py](backend/app/main.py) wires every middleware |
+| **Backend** | FastAPI 0.115+ · Strawberry GraphQL · SQLAlchemy 2.0 async · Alembic · Pydantic v2 · structlog | Async requests, OpenAPI 3.1, and structured logs |
 | **Data** | Postgres 16 · asyncpg / psycopg · pgcrypto · JSONB | Normalised 3NF schema; UUID via `gen_random_uuid()`; JSONB for saved-analysis payloads and columnar telemetry cache |
 | **AI / ML** | OpenAI (gpt-4o-mini) · XGBoost · SHAP · scikit-learn · pandas · numpy | Reused legacy ML stack; backend wraps a single sync OpenAI helper in [app/llm/openai_client.py](backend/app/llm/openai_client.py) |
 | **External** | OpenF1 REST · FastF1 cache · Google Drive API v3 (OAuth 2.0) | Telemetry sources; legacy artifact persistence |
-| **Ops** | Docker · docker-compose · Railway (backend + Postgres) · Vercel (web) · GitHub Actions · pytest 8 · ruff · mypy | Two free-tier cloud services + GH-hosted CI |
+| **Ops** | Docker Compose · Railway (backend + Postgres) · Vercel (web) · GitHub Actions · pytest · Vitest · ruff · mypy | Local services, deployment options, and automated checks |
 | **Monitoring** | Prometheus · postgres_exporter · Grafana (docker-compose `monitoring` profile) | Auto-provisioned Postgres metrics dashboard for local dev |
 
 ---
@@ -588,71 +621,75 @@ Top-level layout — each leaf has a one-line "what it is".
 
 ```
 driver-dna/
-├── backend/                       FastAPI + Strawberry + Alembic (Phases 1–12)
+├── backend/                       FastAPI + Strawberry + Alembic
 │   ├── app/
-│   │   ├── main.py                FastAPI factory; mounts middleware + handlers + routers
+│   │   ├── main.py                FastAPI factory and database-backed health probe
 │   │   ├── core/                  config, errors (RFC 7807), pagination, middleware,
 │   │   │                          sessions (cookie middleware)
 │   │   ├── api/v1/                REST routers + Pydantic schemas
 │   │   │   ├── routers/           seasons, events, sessions, drivers, standings,
-│   │   │   │                      analytics, ai, me, pipeline
+│   │   │   │                      featured, analytics, ai, me, pipeline
 │   │   │   └── schemas/           One Pydantic file per resource
 │   │   ├── graphql/               Strawberry schema · resolvers · DataLoaders
 │   │   ├── db/                    SQLAlchemy 2.0 models · repositories
 │   │   │                          (laps · telemetry · sessions · drivers)
 │   │   ├── etl/                   hydrate_session.py · fetch_telemetry.py ·
 │   │   │                          seed_circuits.py · seed_circuit_corners.py ·
-│   │   │                          refresh_driver_stats.py · CLI (__main__.py)
+│   │   │                          refresh_driver_stats.py · refresh_session_key.py · CLI
 │   │   ├── services/              compare_service (cache-first) · telemetry_compute ·
 │   │   │                          corner_service (orchestration) · corner_compute (pure computation) ·
-│   │   │                          analytics_service
+│   │   │                          analytics_service · ghost_service · ghost_moments
 │   │   └── llm/                   5 feature services · SSE race chat · audit
-│   ├── alembic/versions/          8 migrations
-│   ├── scripts/                   seed_australian_gp_2026.sh · hydrate_initial_data.sh
-│   ├── tests/                     205 tests across 22 files
-│   ├── Dockerfile · railway.json  Cloud deploy config
+│   ├── alembic/versions/          Migrations through 0009
+│   ├── scripts/                   Initial hydration and OpenF1 snapshot recording
+│   ├── tests/                     REST, GraphQL, LLM, ETL, and service tests
+│   ├── Dockerfile · railway.json  API image and legacy Railway settings
 │   └── pyproject.toml
-├── web/                           Next.js 14 App Router (Phase 11)
+├── web/                           Next.js 14 App Router
 │   ├── app/
 │   │   ├── page.tsx                       Landing — recent races (RSC)
 │   │   ├── event/[eventId]/               Sessions per event (RSC)
-│   │   ├── race/[sessionId]/              Leaderboard + tyre deg + SSE chat
-│   │   ├── radar/[sessionId]/             Driver compare (Plotly client island)
-│   │   ├── mystery-driver/                XAI explainer (client)
+│   │   ├── race/                         Session picker and dashboard
+│   │   │   └── [sessionId]/ghost/         Fastest-lap replay
+│   │   ├── radar/                        Season driver roster and AI analysis
+│   │   ├── mystery-driver/               Model metrics and disabled prediction controls
 │   │   └── pipeline/                      Pipeline admin (GP schedule dropdown · hydrate · telemetry fetch · train)
 │   ├── components/                charts/PlotlyChart · chat/RaceChatStream ·
 │   │                              race/TelemetryCompare · race/CornerPerformance ·
-│   │                              race/Leaderboard · race/AnalyticsSections · ui/*
+│   │                              race/Leaderboard · race/AnalyticsSections · ghost/* · ui/*
 │   ├── lib/                       api (RSC + cookies) · api-client (browser) ·
-│   │                              features (operator section switches) · preferences (session-type chart gating + AI mode) · env
+│   │                              features · preferences · ghost replay and clip export
 │   └── package.json
-├── src/                           SHARED Python library — UNCHANGED, reused by all
+├── src/                           Shared Python library and Streamlit UI
 │   ├── race_engine.py             rolling pace · gap-to-leader · undercut · tyre deg
 │   ├── llm_layer.py               Streamlit-era 5 agentic patterns (still in use)
 │   ├── viz.py                     Plotly figure builders (compare · track map · sector times)
-│   ├── openf1.py                  OpenF1 sync client (used by ETL + MCP)
+│   ├── openf1.py                  Shared synchronous OpenF1 client
+│   ├── lap_alignment.py           Start/finish timing, sector anchoring, paired lap processing
+│   ├── circuit_venues.py          OpenF1 venue key and FastF1 location matching
 │   ├── model.py · pipeline.py     XGBoost classifier + telemetry features
 │   └── drive_sync.py              Google Drive OAuth/upload (Streamlit only)
 ├── streamlit_app.py               Legacy dashboard entry point
 ├── mcp/server.py                  MCP server — 4 stdio tools over fastest-lap data
 ├── monitoring/                    Prometheus scrape config + Grafana provisioning & dashboards
+├── docs/                          Dashboard screenshots and feature tickets
 ├── docker-compose.yml             Postgres · pgAdmin · backend + `monitoring` profile (exporter · Prometheus · Grafana)
 ├── Makefile                       make {db,backend,web,migrate,hydrate,dev,monitoring,...}
 └── .github/workflows/
-    ├── ci.yml                     legacy: src/ + Streamlit (ruff · mypy · pytest · eval · docker)
-    ├── backend-ci.yml             backend: Postgres svc · alembic · ruff · pytest · OpenAPI snapshot
-    └── web-ci.yml                 web: npm ci · tsc · next lint · next build
+    ├── ci.yml                     Shared Python and Streamlit lint, type-check, and tests
+    ├── backend-ci.yml             Postgres, migrations, ruff, pytest, and OpenAPI version check
+    ├── web-ci.yml                 npm ci, type-check, lint, and build
+    ├── docker.yml                 Build and publish the Streamlit image
+    └── eval.yml                   Run offline LLM eval and upload results
 ```
 
 ---
 
 ## Feature tour
 
-The nine things most worth pointing at.
-
 ### 1. REST API — `/api/v1`
 
-Every endpoint inherits four contracts:
+The versioned REST API shares these conventions:
 
 - **Versioning** — mounted under `/api/v1`; every response carries
   `API-Version: 1`. Future v2 mounts at `/api/v2`; no breaking changes
@@ -665,7 +702,7 @@ Every endpoint inherits four contracts:
 - **Request tracing** — `X-Request-ID` is minted (or echoed) on every
   request and bound to a structlog contextvar.
 
-37 endpoints in production (4 sentinel `_ping*` routes excluded):
+The API exposes 38 production operations, plus four `_ping*` contract-test routes.
 
 | Area | Method | Path | Returns |
 |---|---|---|---|
@@ -679,6 +716,7 @@ Every endpoint inherits four contracts:
 | | GET | `/drivers` | `Page[DriverOut]` — filterable by season/team |
 | | GET | `/drivers/{driver_id}/stats?season=` | `DriverStatsOut` |
 | | GET | `/standings?season=` | `list[StandingRowOut]` |
+| **Featured (1)** | GET | `/featured` | `FeaturedOut` with the chosen session and season |
 | **Analytics (10)** | GET | `/sessions/{id}/analytics/rolling-pace?window=` | `list[RollingPaceRow]` |
 | | GET | `/sessions/{id}/analytics/gap-to-leader` | `list[GapRow]` |
 | | GET | `/sessions/{id}/analytics/undercuts` | `list[UndercutEvent]` |
@@ -687,7 +725,7 @@ Every endpoint inherits four contracts:
 | | GET | `/sessions/{id}/compare/sectors?driver_a&driver_b` | `SectorTimesPayload` |
 | | GET | `/sessions/{id}/compare/track-map?driver_a&driver_b` | `TrackMapPayload` |
 | | GET | `/sessions/{id}/sector-times` | `SectorTimesPayload` (all drivers) |
-| | GET | `/sessions/{id}/corner-performance?team_a&team_b` | `CornerPerformancePayload` — slow/medium/high corner metrics + 3 Plotly figures |
+| | GET | `/sessions/{id}/corner-performance?team_a&team_b` | `CornerPerformancePayload` — corner metrics, class summaries, and five Plotly figures |
 | | GET | `/sessions/{id}/ghost-lap?driver_a&driver_b` | `GhostLapPayload` — both fastest laps on one lap-distance grid, mini-sector winners, track outline, story moments |
 | **AI (5)** | POST | `/ai/style-analyst` | Reflexion narrative |
 | | POST | `/ai/dna-match` | RAG historical match |
@@ -787,7 +825,7 @@ GraphiQL is served at `GET /graphql` when `ENV=local`.
 
 ### 3. Postgres schema
 
-12 application tables in 3NF + 2 audit tables, 3 ENUM types, 18 indexes
+14 application tables, 3 ENUM types, 18 secondary indexes
 (10 query-path + 8 unique-constraint), pgcrypto for UUID defaults.
 
 **Migrations:**
@@ -806,10 +844,10 @@ GraphiQL is served at `GET /graphql` when `ENV=local`.
 
 ### 4. The five agentic-AI patterns
 
-All five live in the legacy Streamlit dashboard **and** as REST endpoints
-in the new backend. Every call is persisted to `llm_audit` with token
-counts, latency, USD cost, status, and the `user_session_id` cookie of
-the originating browser.
+All five patterns live in Streamlit and as FastAPI endpoints. The API writes
+best-effort audit rows to Postgres with token counts, latency, cost, status,
+and the anonymous browser session ID. Streamlit logs to
+`models/llm_audit.jsonl`.
 
 | # | Pattern | Streamlit tab | REST endpoint | Audit rows / call |
 |---|---|---|---|---|
@@ -856,7 +894,7 @@ data: {"input_tokens":312,"output_tokens":146,"rounds":2}
 The five event types are `token`, `tool_call`, `tool_result`, `done`,
 `error` — see [backend/app/llm/sse.py](backend/app/llm/sse.py).
 
-**Cost observability.** Every call writes one `llm_audit` row with
+**Cost observability.** Each backend model call attempts to write an `llm_audit` row with
 gpt-4o-mini pricing applied at insert time (USD per 1M tokens table in
 [backend/app/llm/audit.py](backend/app/llm/audit.py)):
 
@@ -872,35 +910,35 @@ ORDER  BY calls DESC;
 
 ### 5. Web client — Next.js 14
 
-App-Router, RSC-first. Client components only where needed (Plotly,
-SSE chat). All RSC fetches forward the `dna_sid` cookie via the wrapper
-in [web/lib/api.ts](web/lib/api.ts) so anonymous-session continuity
-works seamlessly. TypeScript types are generated from `/openapi.json`
-via `npm run openapi:gen` (`openapi-typescript` writes
-[web/lib/api-types.ts](web/lib/api-types.ts) — 2.8 k lines, every
-endpoint's request/response typed).
+The App Router uses server components for initial data and client components
+for the session picker, charts, and SSE streams. The server fetch wrapper
+forwards `dna_sid` when the web request carries it. With the API running,
+`npm run openapi:gen` in `web/` regenerates the TypeScript API contracts.
+Ghost Lap currently uses a hand-written type mirror. [Server fetch wrapper](web/lib/api.ts) ·
+[Generated types](web/lib/api-types.ts) · [Ghost Lap types](web/lib/ghost/types.ts)
 
 | Route | Mode | Server fetches | Client islands |
 |---|---|---|---|
-| `/` | RSC | `/featured` + `/standings` + `/events` | none |
-| `/event/[eventId]` | RSC | `/sessions` | none |
-| `/race/[sessionId]` | RSC + island | `/results` + `/tyre-degradation` + `/teams` | `Leaderboard` (session-type-aware columns) · `RaceChatStream` (SSE) · `TelemetryCompare` · `CornerPerformance` · `AnalyticsSections` (session-type chart gating) |
+| `/` | RSC | `/featured` + `/standings` + season events | Featured session, standings, and calendar |
+| `/event/[eventId]` | RSC | Event sessions | Event session links |
+| `/race` | Client picker | — | OpenF1 schedule and hydrated sessions, with the last selection saved locally |
+| `/race/[sessionId]` | RSC + island | Session, results, and applicable analytics | `Leaderboard` · `RaceChatStream` (SSE) · `TelemetryCompare` · `CornerPerformance` · `AnalyticsSections` |
 | `/race/[sessionId]/ghost` | RSC + island | `/sessions/{id}` + `/results` (driver picker) | `GhostLapClient` — Broadcast · Cockpit + Analyst · Story views over one `/ghost-lap` payload · Share clip (Canvas 2D + MediaRecorder) |
-| `/radar/[sessionId]` | RSC + island | `/results` | `TelemetryCompare` + `PlotlyChart` |
-| `/mystery-driver` | client only | `POST /ai/xai-explain` | full page |
-| `/pipeline` | client | `GET /pipeline/stats` · `GET /pipeline/gp-schedule` | GP dropdown (live OpenF1) · hydrate · fetch-telemetry · train (SSE) |
+| `/radar?season=…` | RSC + island | Seasons and season drivers | Driver selection, archetypes, Style Analyst, DNA Match, and Report Card |
+| `/mystery-driver` | RSC + island | — | Model metrics and disabled prediction and XAI controls |
+| `/pipeline` | Client | — | Dataset stats, OpenF1 schedule, token verification, hydration, telemetry prefetch, and training logs |
 
-Plotly (~3 MB minified) is lazy-loaded via `next/dynamic` with
-`ssr: false` — the landing page ships under 90 kB of JS.
+The browser sidebar checks `/healthz` and model metrics. Plotly loads on demand
+for the charts. Streamlit runs the full Mystery Driver prediction and explanation
+flow. The `/ai/xai-explain` endpoint accepts SHAP inputs from a prediction.
 
 ### 6. ETL pipeline
 
-One CLI, **six subcommands**, true-idempotent upserts inside a single
-transaction. The OpenF1 client is reused verbatim from `src/openf1.py`
-— no re-implementation.
+The ETL CLI has six commands and shares the OpenF1 client in `src/openf1.py`.
+Run the examples from `backend/` with the backend virtual environment active.
 
 ```bash
-# Hydrate one session (lap times, results, session drivers)
+# Hydrate one session (lap and sector timings, results, session drivers)
 python -m app.etl hydrate --year 2024 --gp "Monaco Grand Prix" --session R
 
 # Session types: R · Q · FP1 · FP2 · FP3 · S (Sprint) · SQ (Sprint Qualifying)
@@ -920,20 +958,18 @@ python -m app.etl refresh-stats --all-seasons
 # Sessions match a circuit by OpenF1 `circuit_key` (the venue), not by GP name: the
 # 2026 "Spanish Grand Prix" is the Madring in Madrid, not Barcelona. Each entry
 # carries `circuit_key` and `locations` (the F1 location spellings for the venue);
-# the GP name is only a fallback when a session has no key. New venues are keyed
+# name fallback applies when the venue key cannot resolve without a conflict. New venues are keyed
 # by OpenF1's `circuit_short_name` (e.g. "Madring", "Kuala Lumpur") and added via
 # EXTRA_VENUES in src/generate_circuits.py.
 python -m app.etl seed-circuits
 python -m app.etl seed-circuits --path /custom/path/circuits.json  # optional override
 
 # Seed authoritative corner positions (FastF1 turn numbers + distance from S/F line)
-# Required for the corner-performance feature; run once after seeding circuits.
+# Run after seeding circuits to add official turn labels and apex positions.
 # Resolves FastF1 weekends against the season schedule by the circuit's
 # `locations` (falling back to event name for circuits without any), trying each
-# circuit's most recent completed event first. MultiViewer, FastF1's corner source,
-# may lag for new venues (it has nothing yet for the Madring or Kuala Lumpur); until
-# it publishes them their corners stay empty and the app falls back to speed-based
-# corner detection, and each hydrate of the venue retries. `hydrate` also
+# circuit's most recent completed event first. When FastF1 has no published
+# corner map, the app can fall back to speed-based detection. `hydrate` also
 # auto-seeds corners for its event's circuit when missing, so newly
 # downloaded GPs get corner data without re-running the batch.
 python -m app.etl seed-circuit-corners            # per-circuit year resolution
@@ -941,6 +977,10 @@ python -m app.etl seed-circuit-corners --year 2024  # prefer 2024 data
 
 # Pre-download and cache all car telemetry for a session
 python -m app.etl fetch-telemetry --session-id 73
+
+# Repair a stale OpenF1 session key in place, or scan the whole database
+python -m app.etl refresh-session-key --session-id 73
+python -m app.etl refresh-session-key --all
 ```
 
 Real output from a Monaco 2024 hydrate:
@@ -954,15 +994,23 @@ Real output from a Monaco 2024 hydrate:
 }
 ```
 
-Running the same command again is a true no-op — every write uses
-`INSERT ... ON CONFLICT DO UPDATE` keyed on natural unique constraints,
-and the entire job is wrapped in one transaction so partial failures
-leave the DB untouched. Proven by
-[`test_hydrate_is_idempotent`](backend/tests/etl/test_hydrate_session.py).
+Hydration upserts rows in one transaction, repairs a stale session key when
+the existing session can be identified unambiguously, and attempts corner
+seeding after commit. Re-hydration also backfills lap starts and official
+sector splits for older rows. OpenF1 authorization errors include the
+upstream message in CLI and Pipeline output.
+[`test_hydrate_is_idempotent`](backend/tests/etl/test_hydrate_session.py) ·
+[Session key repair](backend/app/etl/refresh_session_key.py)
 
-For initial prod seeding, use
-[backend/scripts/hydrate_initial_data.sh](backend/scripts/hydrate_initial_data.sh)
-— hydrates 5 representative race weekends + refreshes stats.
+The [initial data script](backend/scripts/hydrate_initial_data.sh) hydrates
+11 Grand Prix race sessions from 2026 by default and refreshes season stats.
+Pass Grand Prix names to select a subset. Set `DELAY` to adjust the pause
+between races.
+
+The web Pipeline's **Train** job uses the root `.venv` when present and reads
+`data/dataset.parquet`. Install the root `requirements.txt` for the ML
+dependencies. Hydrating PostgreSQL updates race data while the FastF1
+[dataset pipeline](src/pipeline.py) builds the Parquet input for training.
 
 ### 7. Corner performance — team-vs-team analysis
 
@@ -973,14 +1021,14 @@ compared to Team B?"
 **How it works end-to-end:**
 
 1. **Authoritative corner positions** — `python -m app.etl seed-circuit-corners`
-   resolves each circuit's FastF1 race weekend by event-name match against
-   the season schedule (DB `events.round` holds OpenF1 meeting_keys, which
-   FastF1 can't use), loads a reference lap with telemetry — FastF1 fits each
+   resolves each circuit's FastF1 race weekend by venue location against the
+   season schedule, with event-name fallback for circuits without locations.
+   It loads a reference lap with telemetry. FastF1 fits each
    turn's x/y position against the lap's position data to compute its
    distance — and stores `{number, letter, distance_m}` in `circuits.corners`
    (JSONB) plus the lap's total length in `circuits.length_km`. Distance from
    the Start/Finish line over that same lap length maps directly onto the
-   200-point telemetry distance grid. `hydrate` runs the same seed
+   400-point telemetry distance grid. `hydrate` runs the same seed
    opportunistically for its event's circuit (post-commit, failure-isolated),
    so freshly downloaded GPs are covered without a manual re-run.
 
@@ -990,18 +1038,15 @@ compared to Team B?"
 
 3. **Per-driver metrics** — for each corner: minimum speed through the apex
    (`v_min`), exit speed (halfway between apex and exit), throttle-open
-   fraction, and brake-point fraction. Extracted from the cached 200-pt
-   telemetry arrays — zero extra OpenF1 calls.
+   fraction, and brake-point fraction. The analysis processes telemetry on
+   the 400-point grid and uses the Postgres cache when the laps are available.
 
 4. **Team aggregation** — with two drivers per team, metrics are median-
    aggregated. Single-driver teams work too (warning logged, no error).
 
-5. **Three Plotly figures** returned in one API call:
-   - **Track map** — circuit outline with apex markers coloured by whichever
-     team is faster at that corner; size proportional to speed delta
-   - **Per-corner** — stat cards with team-colour tints; faster team gets a
-     subtle background hue
-   - **Summary** — `DeltaPill` stat cards grouped by corner class
+5. **Charts and maps** — the API returns per-corner minimum-speed and
+   class-summary figures, plus corner, straight, and combined maps. The UI
+   renders the per-corner values and class summaries as colour-coded cards.
 
 **Session-type-aware chart gating.** The race page passes the server-known
 `session.type` to `AnalyticsSections`, which gates each chart at render time via
@@ -1027,16 +1072,20 @@ UI in [web/components/race/CornerPerformance.tsx](web/components/race/CornerPerf
 
 ### 8. Telemetry caching — Postgres-backed compare
 
-Every compare chart (Speed, Throttle, Brake, RPM, DRS, Time-Delta,
-Sector Times, Track Map) needs the fastest lap's raw car-data samples for
-two drivers. Without a cache, each request triggers three live OpenF1 HTTP
-calls: one `get_laps()` to identify the fastest lap, then one
-`get_car_data()` per driver — 1–2 s of network latency on every page load.
+The pairwise comparison and Ghost Lap use raw fastest-lap samples for both
+drivers. The backend first looks up the lap and telemetry in Postgres. If
+telemetry is missing, it fetches the session's OpenF1 laps once and requests car
+data only for the missing drivers. Successful write-throughs commit in a
+separate database session. The cache stores the raw samples per driver and lap.
 
-The fix: store the raw high-frequency telemetry samples
-(`date, speed, throttle, brake, rpm, n_gear, drs`) per lap per driver in
-Postgres on first download. Subsequent requests read from the DB and skip
-OpenF1 entirely.
+**Lap alignment.** The comparison measures time from the start/finish
+line, refining the start from adjacent timed laps when available. It
+interpolates the lap boundaries, integrates speed to estimate distance, and
+resamples both traces onto the same 400-point grid. Official sector times
+anchor both laps when both can be aligned to the circuit's sector markers.
+Otherwise the pair uses the unanchored distance calculation. The same
+alignment code handles cache hits and live samples. [Lap alignment](src/lap_alignment.py) ·
+[Compare service](backend/app/services/compare_service.py)
 
 **Storage shape** — `car_telemetry` table:
 
@@ -1056,13 +1105,13 @@ reconstructed into a DataFrame in a single call:
 
 ```json
 {
-  "dates":    ["2024-05-26T15:00:00.027Z", ...],
-  "speed":    [152.3, 154.1, ...],
-  "throttle": [100, 98, ...],
-  "brake":    [0, 0, ...],
-  "rpm":      [11400, 11500, ...],
-  "n_gear":   [6, 6, ...],
-  "drs":      [1, 1, ...]
+  "dates":    ["2024-05-26T15:00:00.027Z", "2024-05-26T15:00:00.297Z"],
+  "speed":    [152.3, 154.1],
+  "throttle": [100, 98],
+  "brake":    [0, 0],
+  "rpm":      [11400, 11500],
+  "n_gear":   [6, 6],
+  "drs":      [1, 1]
 }
 ```
 
@@ -1073,36 +1122,32 @@ compare request arrives
         │
         ├─ fastest lap? ──► LapTime DB table (no OpenF1)
         │
-        ├─ cache hit? ──────► reconstruct DataFrame from JSONB ──► respond (~50 ms)
+        ├─ cache hit? ──────► reconstruct DataFrame from JSONB ──► align and respond
         │
-        └─ cache miss ──────► get_car_data() from OpenF1
+        └─ cache miss ──────► get_laps() once and get_car_data() for missing drivers
                               └─ write-through to car_telemetry (committed,
-                                 best-effort) ──► respond (~1.4 s)
-                                                        ↑ next request: cache hit
+                                 best-effort) ──► align and respond
 ```
 
 **Proactive warm-up** — the Pipeline admin page lets operators
-pre-download an entire session (21 API calls: 1 `get_laps` + 20
-`get_car_data`, one per driver) before any user opens the compare view.
-An SSE log stream shows per-driver progress in real time:
+pre-download an entire session. The job calls `get_laps` once and requests
+`get_car_data` per driver. SSE streams the CLI's progress and JSON summary.
 
 ```bash
 python -m app.etl fetch-telemetry --session-id 73
-# → [1/20] HAM (driver_id=4) — 847 samples across 77 laps
-# → [2/20] VER (driver_id=1) — 902 samples across 78 laps
-# → ...
-# → [done] 20 drivers · 1547 laps stored
 ```
 
-**Measured result:** compare endpoint latency ~50 ms (cached) vs ~1 400 ms
-(live OpenF1) — **28× speedup** on repeat loads. A `telemetry_fetched_at`
-timestamp on the `sessions` row drives a non-blocking info banner in the
-UI when telemetry hasn't been pre-warmed yet.
+Each driver's replacement is atomic. A partial run preserves successful
+drivers and exits with an error. The job only sets `telemetry_fetched_at`
+after every driver succeeds, including a check for empty car data.
+The timestamp drives the UI's cache status. A historical local comparison
+measured ~50 ms cached and ~1,400 ms live, a **28× speedup** for that run.
 
 ### 9. Anonymous-session layer
 
-No auth, no sign-up. Every browser gets a UUID cookie on first hit;
-saved analyses + LLM audit rows attribute back to it.
+The first eligible API request sets a UUID cookie. Saved analyses and API
+LLM audit rows use that browser session ID. Health and spec probes skip
+session creation.
 
 ```bash
 # 1) First request mints the cookie + creates a user_sessions row
@@ -1114,6 +1159,7 @@ set-cookie: dna_sid=76d2ca32-3c52-4789-8cf4-9b4175b4860f;
 
 # 2) Save an analysis — capped at 100 per session, ownership-checked deletes
 $ curl -b jar -X POST localhost:8000/api/v1/me/saved-analyses \
+   -H 'Content-Type: application/json' \
    -d '{"kind":"radar","payload":{"top":3}}'
 {"id":"426e01a3-...","kind":"radar","payload":{"top":3}, ...}
 
@@ -1128,12 +1174,15 @@ in [backend/app/core/sessions.py](backend/app/core/sessions.py).
 
 ### 10. Ghost lap replay — two fastest laps, raced again
 
-`/race/[sessionId]/ghost` replays two drivers' fastest laps from the same session together on the track map, so you can watch where one car pulls away from the other.
+`/race/[sessionId]/ghost` replays two drivers' fastest laps from the same session
+together on the track map. The session needs two drivers with usable telemetry
+and a circuit outline. Hydration loads known geometry from `data/circuits.json`.
+`python -m app.etl seed-circuits` can backfill older circuit rows.
 
 - **Opening it:** use **Ghost lap replay →** on the race page's Telemetry Comparison card.
 - **Deep links:** the URL carries the driver pair and the view, for example `?a=19&b=1&view=story`.
 
-There are four ways to present the same data:
+Three views share the replay payload. **Share clip** is available from each view.
 
 | View | What you get |
 |---|---|
@@ -1151,16 +1200,22 @@ There are four ways to present the same data:
      - the winners of the 25 mini-sectors
      - the circuit outline in a normalised SVG space, with corner and sector marks
      - the story moments
-   - Telemetry is cache-first (`car_telemetry`), the same as the compare endpoints, so a cached session makes no OpenF1 calls.
+   - Telemetry is cache-first (`car_telemetry`), and the service processes
+     both laps as a pair so sector anchoring applies consistently.
 2. **Replay maths in the browser.**
    - A car's position at replay time τ comes from inverting its lap clock (a binary search) to get a lap fraction.
    - The leader is whichever car is further round the lap.
    - The live interval is the gap at the leader's position.
    - A mini-sector counts once the trailing car has left it.
 3. **Rule-based story moments.**
-   - `ghost_moments.detect_moments` groups corners into zones and finds the opening lead, the biggest gap swings and the late comeback.
-   - It writes a templated headline for each, for example "Russell gains 0.16s through Turns 3–5".
-   - There is no LLM. The output is deterministic and pinned by a fixture test.
+   - `ghost_moments.detect_moments` measures the opening at Turn 1, groups
+     corners into zones, and finds the largest gap swings and late comebacks.
+   - The payload marks the corner source as `official`, `detected`, or
+     `none`. When the circuit has an outline but lacks official turn positions,
+     the service detects corners from the pair's speed traces and labels
+     moments by lap distance. If detection yields no usable corners, Story
+     still shows the gap and finish result.
+   - Templated headlines are deterministic and covered by fixture tests.
 4. **Share clip.** One Canvas 2D renderer draws both the preview and the export, so the download matches what you see. The video uses `canvas.captureStream` and `MediaRecorder`; the PNG uses `toBlob`.
 
 **Where the code lives:**
@@ -1173,301 +1228,260 @@ There are four ways to present the same data:
 
 ## Deployment
 
-Four paths. Pick by cost + setup time.
+| Path | Services | Use |
+|---|---|---|
+| [Local dev](#get-started) | Next.js, FastAPI, and Postgres | Development and replaying hydrated sessions |
+| Vercel + Railway | Vercel web and Railway API + Postgres | Hosted demo |
+| Self-host VPS | Next.js on the host, Compose for API + Postgres, Caddy for TLS | Managed by the operator |
+| Streamlit Community Cloud | Legacy Streamlit UI | Standalone ML and telemetry dashboard |
 
-| Path | Cost | Setup | Best for |
-|---|---|---|---|
-| **Local dev** | $0 | 10 min | Hacking |
-| **Vercel + Railway** ⭐ | $0–$5/mo | 30 min | Portfolio demo |
-| **Self-host VPS** | $5–$10/mo | 60 min | Full ownership |
-| **Streamlit Cloud** | $0 | 5 min | Legacy UI only |
-
-### Path A — Vercel (web) + Railway (backend + Postgres) ⭐
-
-The recommended portfolio setup. Free tiers cover small demo traffic.
+### Path A — Vercel (web) + Railway (backend + Postgres)
 
 #### Railway — backend + Postgres
 
-1. **Create project + Postgres plugin.**
-   - New Railway project → "+ New" → **Postgres**.
-   - Railway auto-injects `DATABASE_URL` into other services in the project.
+1. Add Postgres to the Railway project and connect the backend using its private
+   connection details. [Railway PostgreSQL](https://docs.railway.com/databases/postgresql)
+2. Connect the repository to the backend service. Keep its source root at the
+   repository root and set `RAILWAY_DOCKERFILE_PATH=backend/Dockerfile`.
+   Use the Dockerfile's startup command, which applies Alembic migrations
+   before starting Uvicorn. Set `/healthz` as the service health check.
+   [Railway Dockerfiles](https://docs.railway.com/builds/dockerfiles)
+3. Set these variables in the backend service:
 
-2. **Deploy the backend service.**
-   - "+ New" → **GitHub Repo** → pick this repo.
-   - Railway reads [backend/railway.json](backend/railway.json), which
-     points at [backend/Dockerfile](backend/Dockerfile) and runs
-     `alembic upgrade head` as the release command before starting
-     uvicorn.
-
-3. **Service env vars** (paste into the Railway dashboard):
-
-   | Var | Value |
+   | Variable | Value |
    |---|---|
-   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (Railway reference, **asyncpg** scheme) — append `?sslmode=require` if needed; replace `postgresql://` with `postgresql+asyncpg://` |
-   | `DATABASE_URL_SYNC` | Same DB, sync URL: `postgresql+psycopg://...` |
-   | `OPENAI_API_KEY` | Your key |
-   | `CORS_ORIGINS` | `https://<your-vercel-domain>,https://*.vercel.app` |
-   | `COOKIE_SECRET` | Output of `openssl rand -hex 32` |
+   | `DATABASE_URL` | Private Postgres URL with the `postgresql+asyncpg://` scheme |
+   | `DATABASE_URL_SYNC` | Same database with the `postgresql+psycopg://` scheme for Alembic and ETL |
    | `ENV` | `prod` |
-   | `RATE_LIMIT_PER_MIN` | `10` (AI requests per client IP per minute) |
-   | `AI_DAILY_BUDGET_USD` | `2.0`, or your own daily OpenAI cap |
-   | `TRUSTED_PROXY_IP_HEADER` | `X-Real-IP` (Railway's client-IP header; without it every client shares the proxy's rate-limit bucket) |
-   | `PIPELINE_ADMIN_TOKEN` | Output of `openssl rand -hex 32` — only if you want the `/pipeline` jobs in prod; leave unset to keep them off |
+   | `CORS_ORIGINS` | Exact HTTPS origin for the Vercel site, plus any preview origins you want to authorize |
+   | `OPENAI_API_KEY` | Required for AI endpoints |
+   | `PIPELINE_ADMIN_TOKEN` | Required for hydration, telemetry prefetch, and training job routes |
+   | `RATE_LIMIT_PER_MIN` · `AI_DAILY_BUDGET_USD` | Optional overrides for the AI request and spend limits |
 
-4. **Generate a public domain** (Settings → Networking → Generate
-   Domain). Confirm:
+4. Generate an HTTPS domain and check `GET /healthz`. For map, corner, and
+   replay features, include `data/circuits.json` at `/app/data/circuits.json`
+   in the deployment image before seeding. The stock API image copies
+   `backend/` and `src/`. You can add
+   `COPY data/circuits.json /app/data/circuits.json` to the Dockerfile you deploy.
+5. Seed from inside the deployed service so it can reach the private database.
+   Run the following commands after opening a [Railway shell](https://docs.railway.com/cli/ssh).
+
    ```bash
-   curl -fsS https://<railway-domain>/healthz   # {"status":"ok",...}
+   # From a linked repository on your workstation
+   railway ssh --service backend
    ```
 
-5. **Seed the DB** (one-off):
    ```bash
-   railway run bash backend/scripts/hydrate_initial_data.sh
+   # Inside the deployed container
+   cd /app/backend
+   bash scripts/hydrate_initial_data.sh
+   python -m app.etl hydrate --year 2026 --gp 'Australian Grand Prix' --session Q
    ```
 
-6. **(Optional) Pre-warm telemetry cache** for faster compare loads:
-   ```bash
-   railway run python -m app.etl fetch-telemetry --session-id 73
-   ```
-   Or use the Pipeline admin page at `/pipeline` after deploy (needs
-   `PIPELINE_ADMIN_TOKEN` set, pasted into the page's Admin token field).
+The checked-in [railway.json](backend/railway.json) records the previous service
+configuration. Railway lists December 1, 2026 as the cutoff for existing
+services using that format. Set up new services with the settings above.
+[Railway Config as Code](https://docs.railway.com/config-as-code)
 
-7. **(Optional) Schedule the stats refresh.** Add a Railway cron service:
-   ```
-   schedule: 0 4 * * 1            # weekly Monday 04:00 UTC
-   command:  python -m app.etl refresh-stats --season 2024
-   ```
+The stock API image supports database-backed features and OpenF1 jobs.
+Training separately requires the root Python dependencies and the Parquet
+dataset. Model metrics are available when `/app/models/metrics.json` is present.
 
 #### Vercel — web
 
-1. **Import the repo** at <https://vercel.com/new>. Set **Root Directory**
-   to `web/` (Vercel auto-detects Next.js).
-2. **Env vars** for both Production and Preview:
+1. Import the repository, use `web/` as the Root Directory, and select Next.js.
+   Use Node.js 22 and `npm ci` as the install command to match the npm lockfile.
+   [Vercel build settings](https://vercel.com/docs/builds/configure-a-build)
+2. Set the backend URLs for Production and Preview, and deploy.
 
-   | Var | Value |
+   | Variable | Value |
    |---|---|
    | `NEXT_PUBLIC_API_BASE` | `https://<railway-domain>` |
-   | `API_BASE_INTERNAL` | `https://<railway-domain>` (Railway has no internal-only DNS for Vercel; use the public domain) |
-   | `NEXT_PUBLIC_GRAPHQL_URL` | `https://<railway-domain>/graphql` |
+   | `API_BASE_INTERNAL` | `https://<railway-domain>` |
+   | `NEXT_PUBLIC_GRAPHQL_URL` | `https://<railway-domain>/graphql` for GraphQL clients |
 
-   Optionally set the `FEATURE_*` switches here to control which tabs ship
-   in production (set any to `FALSE` to hide it; see the env-var table above).
-   They are server-side vars read at runtime, so changing one takes effect on the
-   next deploy/boot — no rebuild required.
-
-3. **First deploy** creates a preview URL. Promote to prod once smoke
-   tests pass.
-
-4. **Cross-fill CORS.** Copy the Vercel prod domain back into Railway's
-   `CORS_ORIGINS` env var and redeploy the backend.
+3. Add the deployed Vercel origins to Railway's `CORS_ORIGINS` and redeploy the
+   API. List each preview origin explicitly. The `FEATURE_*` switches control
+   which sections are enabled on each environment.
 
 #### Cookie attrs in prod
 
-`ENV=prod` switches the cookie middleware to
-`SameSite=None; Secure` so cross-origin Vercel → Railway requests carry
-the `dna_sid` cookie. See
-[backend/app/core/sessions.py](backend/app/core/sessions.py) `_cookie_attrs`.
+`ENV=prod` sets `SameSite=None; Secure` on the API session cookie. The web
+browser's cross-site cookie policy controls whether that cookie travels
+between Vercel and Railway. [Cookie middleware](backend/app/core/sessions.py)
 
 #### Post-deploy smoke
 
 ```bash
-curl -fsS https://<railway-domain>/healthz
-curl -fsS https://<railway-domain>/api/v1/seasons | jq '.data | length'
-curl -fsS https://<vercel-domain>/                              # landing renders
-curl -fsS https://<railway-domain>/openapi.json | jq '.openapi' # "3.1.0"
+curl -fsS 'https://<railway-domain>/healthz'
+curl -fsS 'https://<railway-domain>/api/v1/seasons' | jq '.data[].year'
+curl -fsS 'https://<vercel-domain>/' > /dev/null
 ```
 
-### Path B — Self-host on a VPS (Docker only)
+In the web app, open **Race Dashboard**, load a hydrated session, compare two
+laps, and open **Ghost lap replay**. The API health response includes
+`"db": "ok"` when Postgres is reachable.
 
-For reviewers who'd rather run everything themselves on a Linux box.
+### Path B — Self-host on a VPS
 
-1. **Provision a VPS** (1 CPU / 2 GB RAM is plenty for demo) on
-   DigitalOcean / Hetzner / Linode / Fly.
-2. **Install Docker + docker-compose** following the official Docker
-   docs for your distro.
-3. **Clone the repo + configure envs**:
-   ```bash
-   git clone https://github.com/<you>/driver-dna.git
-   cd driver-dna
-   cp backend/.env.example backend/.env       # edit OPENAI_API_KEY, ENV=prod, CORS_ORIGINS
-   cp web/.env.example     web/.env.local     # set NEXT_PUBLIC_API_BASE to your domain
+Use the checked-in backend Dockerfile for the API, run Next.js on the host,
+and reverse proxy both through Caddy. The development Compose file is designed
+for local tools and publishes ports for PostgreSQL and pgAdmin.
+
+1. Clone the repo. Create an env file outside the checkout, such as
+   `/etc/driver-dna.env`, readable by your deploy user. Generate a hex password
+   with `openssl rand -hex 24` and replace `REPLACE_WITH_HEX_PASSWORD` with
+   that value in all three places. Set `CORS_ORIGINS` to your web origin.
+   Add the AI key and pipeline token if those features are needed.
+
+   ```dotenv
+   POSTGRES_PASSWORD=REPLACE_WITH_HEX_PASSWORD
+   DATABASE_URL=postgresql+asyncpg://dna:REPLACE_WITH_HEX_PASSWORD@postgres:5432/driver_dna
+   DATABASE_URL_SYNC=postgresql+psycopg://dna:REPLACE_WITH_HEX_PASSWORD@postgres:5432/driver_dna
+   CORS_ORIGINS=https://example.com
    ```
-4. **Create a prod docker-compose overlay** (not in the repo by default
-   — add this file as `docker-compose.prod.yml`):
+
+2. Save this as a standalone `docker-compose.prod.yml` at the repo root.
 
    ```yaml
    services:
      postgres:
+       image: postgres:16-alpine
        restart: unless-stopped
+       environment:
+         POSTGRES_USER: dna
+         POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+         POSTGRES_DB: driver_dna
        volumes:
          - pgdata:/var/lib/postgresql/data
+       healthcheck:
+         test: ["CMD", "pg_isready", "-U", "dna", "-d", "driver_dna"]
+         interval: 5s
+         timeout: 3s
+         retries: 10
 
      backend:
-       restart: unless-stopped
-       env_file: ./backend/.env
-       expose: ["8000"]                # internal-only; Caddy proxies in
-       depends_on:
-         postgres: { condition: service_healthy }
-
-     web:
        build:
-         context: ./web
+         context: .
+         dockerfile: backend/Dockerfile
        restart: unless-stopped
-       env_file: ./web/.env.local
-       expose: ["3000"]
-       depends_on: [backend]
-
-     caddy:
-       image: caddy:2-alpine
-       restart: unless-stopped
-       ports: ["80:80", "443:443"]
+       environment:
+         ENV: prod
+         DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+         DATABASE_URL_SYNC: ${DATABASE_URL_SYNC:?set DATABASE_URL_SYNC}
+         CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
+         OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+         PIPELINE_ADMIN_TOKEN: ${PIPELINE_ADMIN_TOKEN:-}
+       ports:
+         - "127.0.0.1:8000:8000"
        volumes:
-         - ./Caddyfile:/etc/caddy/Caddyfile:ro
-         - caddy_data:/data
-         - caddy_config:/config
+         - ./data/circuits.json:/app/data/circuits.json:ro
+       depends_on:
+         postgres:
+           condition: service_healthy
 
    volumes:
-     pgdata: {}
-     caddy_data: {}
-     caddy_config: {}
+     pgdata:
    ```
 
-5. **Caddyfile** (terminates TLS via Let's Encrypt automatically):
+3. Start the services and hydrate a qualifying session.
+
+   ```bash
+   docker compose --env-file /etc/driver-dna.env -f docker-compose.prod.yml up -d --build --wait
+   docker compose --env-file /etc/driver-dna.env -f docker-compose.prod.yml exec backend \
+     sh -c "cd /app/backend && python -m app.etl hydrate --year 2026 --gp 'Australian Grand Prix' --session Q"
+   ```
+
+4. Set `API_BASE_INTERNAL=http://127.0.0.1:8000` and
+   `NEXT_PUBLIC_API_BASE=https://api.example.com` in `web/.env.local`. Build
+   the app and run it as a host service bound to loopback.
+
+   ```bash
+   cd web
+   npm ci
+   npm run build
+   npm run start -- --hostname 127.0.0.1 --port 3000
+   ```
+
+5. Set DNS for both domains and configure Caddy on the host.
 
    ```caddy
    api.example.com {
-     reverse_proxy backend:8000
+       reverse_proxy 127.0.0.1:8000
    }
-   example.com, www.example.com {
-     reverse_proxy web:3000
+   example.com {
+       reverse_proxy 127.0.0.1:3000
    }
    ```
 
-6. **Bring everything up**:
-   ```bash
-   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-   docker compose exec backend sh -c "cd /app/backend && alembic upgrade head && bash scripts/hydrate_initial_data.sh"
-   ```
+   Once HTTPS is working, check `https://api.example.com/healthz` and load
+   `https://example.com` in a browser.
 
-7. **Verify**:
-   ```bash
-   curl -fsS https://api.example.com/healthz
-   curl -fsS https://example.com
-   ```
+### Path C — Streamlit Community Cloud (legacy UI)
 
-Updates: `git pull && docker compose -f ... -f ... up -d --build`.
-Logs: `docker compose logs -f backend web caddy`.
+Create a Streamlit app with the repository's `streamlit_app.py` entry point.
+The root `requirements.txt` and `packages.txt` describe its dependencies.
+Streamlit reads the local dataset and model artifacts and can optionally
+restore missing artifacts from Google Drive. It runs independently of the
+FastAPI and PostgreSQL stack.
 
-### Path C — Streamlit Cloud (legacy UI only)
-
-The legacy Streamlit dashboard can run on the free
-<https://streamlit.io/cloud> tier. It does **not** reach the Postgres
-backend — it's a standalone dashboard over Google-Drive-persisted
-artifacts. Use this in parallel with Path A to demo "all surfaces" on
-free infra.
-
-1. Push the repo to GitHub (must be public for the free tier).
-2. <https://streamlit.io/cloud> → New app → pick repo + branch.
-3. **Main file path:** `streamlit_app.py`.
-4. **Secrets** (Settings → Secrets) — paste TOML, mirroring
-   `.streamlit/secrets.toml`:
-   ```toml
-   OPENAI_API_KEY = "sk-..."
-   [google_drive]
-   client_id = "..."
-   client_secret = "..."
-   ```
-5. Deploy. First boot creates the FastF1 cache (~600 MB), then restores
-   model artifacts from Google Drive via OAuth on first user click.
-
-The full legacy setup steps (Google Drive OAuth, FastF1 cache, dataset
-generation, model training) live in
-[the Streamlit deploy section below](#legacy-streamlit-dashboard).
+Set `OPENAI_API_KEY` in Streamlit secrets if you use the legacy AI features.
+For optional Google Drive sync, configure `google_drive.client_id` and
+`google_drive.client_secret` in secrets. See the
+[legacy dashboard section](#legacy-streamlit-dashboard) for the model and
+dataset commands.
 
 ---
 
 ## CI / quality bar
 
-Five GitHub Actions workflows, each path-filtered or event-scoped.
+| Workflow | Trigger | Steps |
+|---|---|---|
+| [`ci.yml`](.github/workflows/ci.yml) | Pushes and PRs to `main` | ruff, mypy, and pytest for shared Python and Streamlit. Uploads the coverage report |
+| [`backend-ci.yml`](.github/workflows/backend-ci.yml) | Backend, shared Python, or workflow changes on pushes and PRs to `main` | Postgres service, ruff, `alembic upgrade head`, pytest with coverage, and an OpenAPI 3.1 version check |
+| [`web-ci.yml`](.github/workflows/web-ci.yml) | Web or workflow changes on pushes and PRs to `main` | Node 20, `npm ci`, strict TypeScript, Next.js lint, and production build |
+| [`docker.yml`](.github/workflows/docker.yml) | Pushes to `main` and manual dispatch | Builds the root Streamlit Docker image and publishes it to GHCR |
+| [`eval.yml`](.github/workflows/eval.yml) | Pushes to `main` and manual dispatch | Runs the offline LLM eval and uploads `eval_*.json` artifacts |
 
-| Workflow | Triggers on changes to | Steps | Typical duration |
-|---|---|---|---|
-| [`ci.yml`](.github/workflows/ci.yml) | `src/**`, `tests/**` | ruff · mypy · pytest · LLM eval · docker build → GHCR | ~4 min |
-| [`backend-ci.yml`](.github/workflows/backend-ci.yml) | `backend/**`, `src/**` | Postgres service container · ruff · `alembic upgrade head` · pytest with coverage · OpenAPI 3.1 snapshot assertion | ~3 min |
-| [`web-ci.yml`](.github/workflows/web-ci.yml) | `web/**` | `npm ci` · `tsc --noEmit` · `next lint` · `next build` | ~2 min |
-| [`docker.yml`](.github/workflows/docker.yml) | push to `main` | multi-stage Docker build · publish to GHCR with `latest` + SHA tags | ~3 min |
-| [`eval.yml`](.github/workflows/eval.yml) | push to `main` + PRs | offline LLM evals (RAG self-match + retrieval margin + cost dashboard) · uploads `eval_*.json` artifacts · posts summary as PR comment | ~2 min |
-
-**Backend quality bar:**
-- **ruff** subset `E F I B UP SIM` — 9 noisy rules explicitly ignored
-  with documentation in [backend/pyproject.toml](backend/pyproject.toml)
-  (each ignore explains why).
-- **alembic upgrade head** runs against an ephemeral Postgres service
-  container — every migration must apply on a fresh DB on every push.
-- **pytest --cov=app** must pass; coverage report saved as artifact.
-- **OpenAPI snapshot** — a tiny Python step asserts
-  `openapi.json["openapi"].startswith("3.1")` so we never accidentally
-  fall back to 3.0.
-
-**Web quality bar:**
-- `tsc --noEmit` with `"strict": true` in [tsconfig.json](web/tsconfig.json).
-- `next lint` with [.eslintrc.json](web/.eslintrc.json) checked in (no
-  interactive setup wizard in CI).
-- `next build` validates SSR rendering for every dynamic route.
-
-**Real bugs CI caught during Phase 12 lint cleanup:** two
-`status.HTTP_*_*` references with no `status` import, two unused locals,
-one unused import, one OpenAPI field rename
-(`lap_time_sec` → `fastest_lap_time_sec`) — all surfaced by `ruff` /
-`tsc` before merge.
+Backend CI exercises migrations against a fresh Postgres service and prints
+coverage in the job log. Web CI builds the Next.js production bundle.
+Run the Vitest suite locally with `npm test` in `web/`.
 
 ---
 
 ## Testing
 
-**157 backend tests** across 14 files + **163 legacy tests** for `src/` +
-the Streamlit app = **320 tests total**. All required to pass before
-merge.
+The current inventory is **405 backend pytest cases**, **228 shared Python
+and Streamlit pytest cases**, and **207 web Vitest cases**. Use
+`pytest --collect-only -q` in the corresponding Python environment to refresh
+the inventory.
 
-| Suite | File | # | What it covers |
-|---|---|---|---|
-| Smoke | [`test_healthz.py`](backend/tests/test_healthz.py) | 3 | App boots; `/healthz`; shared-`src/` on `sys.path` |
-| Contracts | [`test_contracts.py`](backend/tests/test_contracts.py) | 14 | RFC 7807 envelope shape · cursor round-trip + 100-int walk · `X-Request-ID` mint/echo · `API-Version` header |
-| OpenAPI | [`test_openapi.py`](backend/tests/test_openapi.py) | 4 | 3.1 conformance · `ErrorEnvelope` referenced by every 4xx/5xx |
-| Schema | [`test_schema.py`](backend/tests/test_schema.py) | 10 | Table presence · FK CASCADE/RESTRICT semantics · ENUM types · unique + check constraints |
-| ETL — hydrate | [`tests/etl/test_hydrate_session.py`](backend/tests/etl/test_hydrate_session.py) | 11 | Mocked OpenF1 via `responses` · idempotency proven (run twice = identical rows) · dry-run rollback · compound normalisation |
-| ETL — circuits | [`tests/etl/test_seed_circuits.py`](backend/tests/etl/test_seed_circuits.py) | 6 | Circuit geometry seed · upsert idempotency · missing session handling |
-| ETL — corners | [`tests/etl/test_seed_circuit_corners.py`](backend/tests/etl/test_seed_circuit_corners.py) | 9 | FastF1 mocked · round resolved by event name (never the OpenF1 meeting_key) · future-event year fallback · preferred-year flag · idempotent overwrite · hydrate auto-seed hook (stores, no-ops when seeded, survives FastF1 failure) |
-| REST reads | [`test_v1_*.py`](backend/tests/api/) | 32 | Happy + 404 envelope + invalid cursor + season/team filters + per-driver lap walk |
-| Analytics | [`test_v1_analytics.py`](backend/tests/api/test_v1_analytics.py) | 16 | All 4 analytics + compare (all 9 channels) + sector-times + track-map with mocked OpenF1 / cached JSONB |
-| Services | [`tests/services/test_telemetry_compute.py`](backend/tests/services/test_telemetry_compute.py) | 8 | Cache-first fetch · JSONB round-trip · write-through on cache miss · lap reconstruction from columnar arrays |
-| GraphQL | [`tests/graphql/*.py`](backend/tests/graphql/) | 8 | Introspection · REST↔GraphQL parity for leaderboards · **N+1 regression guard** |
-| LLM | [`tests/llm/*.py`](backend/tests/llm/) | 11 | OpenAI mocked via queue-fake · all 5 patterns · SSE event sequence asserted |
-| /me | [`test_v1_me.py`](backend/tests/api/test_v1_me.py) | 10 | Cookie issuance · 2-client isolation · 100-row cap → 409 · ownership-check deletes |
-| **Total backend** | | **157** | |
+| Suite | Where | What it covers |
+|---|---|---|
+| Health and contracts | [Health](backend/tests/test_healthz.py) · [REST contracts](backend/tests/test_contracts.py) · [OpenAPI](backend/tests/test_openapi.py) | DB-backed health, error envelopes, cursor pagination, tracing headers, and OpenAPI 3.1 |
+| Postgres schema | [Schema tests](backend/tests/test_schema.py) | Tables, enums, and foreign-key, unique, and check constraints |
+| ETL | [ETL tests](backend/tests/etl/) | Hydration and dry run, official sector splits, session key repair, telemetry prefetch, geometry and FastF1 corner seeding |
+| REST reads and analytics | [API tests](backend/tests/api/) | Reads and pagination, featured sessions, race analytics, Ghost Lap, pipeline job contracts, and anonymous sessions |
+| Telemetry services | [Service tests](backend/tests/services/) | Cache write-through, timing-line and sector alignment, gap and corner calculations, and rule-based story moments |
+| GraphQL | [GraphQL tests](backend/tests/graphql/) | Schema, REST parity for leaderboards, and a bound on nested SELECTs |
+| LLM | [LLM tests](backend/tests/llm/) | Mocked OpenAI responses, SSE event sequence, rate limits, and spend guard |
+| Shared Python and Streamlit | [Root tests](tests/) | OpenF1, lap timing, circuit venues, race analytics, Drive sync, MCP, and UI helpers |
+| Web | [Vitest config](web/vitest.config.ts) · [Replay tests](web/lib/ghost/) | Feature routes, session selection, SSE, and replay clock, charts, stories, and clip export helpers |
 
 ### Test infrastructure highlights
 
-- **Dedicated test database** — [tests/db_setup.py](backend/tests/db_setup.py)
-  repoints `settings` at `driver_dna_test` before any module builds an
-  engine, creating and migrating it on first run. This is not optional
-  hygiene: `tests/etl`'s `clean_db` fixture TRUNCATEs all ten domain
-  tables around every ETL test, so pointed at the dev database a single
-  `pytest` run destroys whatever race weekends you had hydrated. A
-  config that resolves back to the dev database is refused outright,
-  and every TRUNCATE re-checks the name first. If Postgres is unreachable
-  the run **exits non-zero** with a hint — it never skips (a skipped
-  session fixture used to skip all tests and still exit 0).
+- **Dedicated test database** — the backend suite creates and migrates
+  `driver_dna_test` by default. ETL fixtures truncate its domain tables.
+  The setup rejects the development database and checks the target again
+  before truncation. An unreachable database fails the run.
+  [Database setup](backend/tests/db_setup.py)
 - **Recorded OpenF1 snapshot, no network** — the suite seeds itself by
   replaying the real 2026 Australian GP responses from
   `backend/tests/fixtures/openf1/` through the real hydrate + refresh-stats
-  code ([tests/openf1_replay.py](backend/tests/openf1_replay.py)). OpenF1
-  refuses every unauthenticated request while an F1 session is live, which
-  used to error the whole suite on race weekends. A socket guard fails any
-  test that connects beyond loopback / the test DB. When the ETL starts
-  calling a new endpoint the replay fails naming the request; re-record with
-  `cd backend && .venv/bin/python scripts/record_openf1_snapshot.py` (not
-  during a live session) and commit the fixture.
+  code ([tests/openf1_replay.py](backend/tests/openf1_replay.py)). A socket
+  guard restricts traffic to loopback and the test DB. If ETL needs a new
+  upstream response, re-record the snapshot when OpenF1 is available with
+  `cd backend && .venv/bin/python scripts/record_openf1_snapshot.py`.
 - **Per-test NullPool engine override** in
   [tests/api/conftest.py](backend/tests/api/conftest.py) — `TestClient`
   uses a fresh event-loop portal per request; the global async engine
@@ -1487,12 +1501,17 @@ merge.
 ### Local run
 
 ```bash
-cd backend
-pytest -v                                  # all 157
-pytest tests/api -v                        # just REST
-pytest tests/llm -v                        # just LLM (mocked OpenAI)
-pytest tests/services -v                   # telemetry cache + compute
-pytest --cov=app --cov-report=term-missing # with coverage
+# From the repo root, with PostgreSQL running
+(cd backend && .venv/bin/python -m pytest -v)
+(cd backend && .venv/bin/python -m pytest tests/api tests/services -v)
+(cd backend && .venv/bin/python -m pytest --cov=app --cov-report=term-missing)
+
+# Shared Python and Streamlit after installing both root requirements files
+.venv/bin/python -m pytest tests -v
+
+# Web after npm ci
+(cd web && npm test)
+(cd web && npm run typecheck)
 ```
 
 ---
@@ -1516,8 +1535,9 @@ a user-visible error into the log search.
 
 ### Cost tracking — `llm_audit`
 
-Every LLM call writes one row with token counts, latency, USD cost, and
-the originating `user_session_id`. Daily per-feature spend:
+The backend audit records model calls with token counts, latency, USD
+cost, and the originating `user_session_id`. This query shows daily spend
+by feature:
 
 ```sql
 SELECT feature,
@@ -1566,35 +1586,37 @@ counted every session type and never recorded a DNF. Re-hydrate the weekends
 you have loaded, then rebuild every season:
 
 ```bash
-railway run python -m app.etl refresh-stats --all-seasons
+python -m app.etl refresh-stats --all-seasons
 ```
 
 ### Common failure modes
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Web → API call returns CORS error | Missing origin in `CORS_ORIGINS` | Add `https://<vercel-domain>` to backend env, restart |
+| Web → API call returns CORS error | Browser origin is absent from `CORS_ORIGINS` | Add the exact scheme and host, including the port if present, then restart the API |
+| `/healthz` returns HTTP 503 with `db: "error"` | API cannot query PostgreSQL | Verify the database is running and `DATABASE_URL` points to it |
 | `Event loop is closed` in tests | Reusing async engine across TestClient loops | Use the `client` fixture from `tests/api/conftest.py` (NullPool override) |
-| SSE chat stalls in browser | Vercel buffers responses through its proxy | Set `NEXT_PUBLIC_API_BASE` directly to Railway domain so client hits backend, not Vercel |
-| `alembic upgrade head` errors "relation already exists" | DB has hand-created tables | `docker compose down -v` to drop volume, then up + migrate |
+| SSE chat stalls in browser | An intermediate proxy can buffer the stream | Point `NEXT_PUBLIC_API_BASE` at the API's public URL and rebuild the web app |
+| `alembic upgrade head` errors "relation already exists" | Database schema and recorded revision have diverged | Inspect `alembic current` and the schema, then back up the data before repairing the revision. A volume reset deletes all data and is only appropriate for a disposable DB |
 | Empty leaderboard | Session not hydrated | `python -m app.etl hydrate --year 2024 --gp "..." --session R` |
-| Compare chart blank, "503 Service Unavailable" | Session hydrated with synthetic session_key | Re-hydrate against real OpenF1: `python -m app.etl hydrate --year 2024 --gp "..." --session Q` |
-| Compare slow (1–2 s) despite data present | Telemetry not pre-cached | `python -m app.etl fetch-telemetry --session-id <id>` or use Pipeline page |
-| Race GAP column / gap chart disagree with the finishing order | `lap_times.date_start` empty (hydrated before migration 0009), so gaps fall back to summed lap times, which miss lap 1 (OpenF1 leaves it untimed) | `make migrate`, then re-hydrate the weekend: `python -m app.etl hydrate --year 2026 --gp "..." --session R` |
-| Corner Performance shows only 5–6 corners | `circuits.corners` not seeded — runtime fell back to speed-minima detection | `make seed-corners` (or `python -m app.etl seed-circuit-corners`) |
+| Telemetry job reports a stale OpenF1 session key | OpenF1 renumbered a session | Run `python -m app.etl refresh-session-key --session-id <id>`, then retry the fetch |
+| Hydration or telemetry reports an upstream 401 | OpenF1 declined unauthenticated access | Read the upstream detail in the CLI or SSE log and retry when access is available |
+| First comparison is slow | One or both fastest laps require OpenF1 samples | Pre-fetch telemetry from the Pipeline or run `python -m app.etl fetch-telemetry --session-id <id>` |
+| Race GAP values disagree with the classification | Older lap rows are missing `date_start` and fall back to summed lap durations | Apply migration 0009 and re-hydrate the race to backfill lap start times |
+| Ghost Lap reports missing outline geometry | The circuit is missing seeded x/y coordinates | Run `python -m app.etl seed-circuits` with `data/circuits.json` available |
+| Story uses distance labels or Corner Performance shows fewer turns | The circuit is using speed-based detection | Run `make seed-corners` when FastF1 publishes its official turn positions |
 
 ### Migration runbook
 
-Add the next migration (#10):
+Create and verify a migration from `backend/` with its virtual environment
+active:
 
 ```bash
 cd backend
-alembic revision -m "add_new_feature"
-# Edit the new file in alembic/versions/0010_*.py
-alembic upgrade head                       # apply locally
-pytest tests/test_schema.py -v             # verify table shape
-git add alembic/versions/0010_*.py app/db/models.py
-git commit -m "feat(db): add new feature"
+alembic revision -m "describe the schema change"
+# Edit the new revision in alembic/versions/ and update app/db/models.py.
+alembic upgrade head
+pytest tests/test_schema.py -v
 ```
 
 Postgres ENUM gotcha (the trap that hit us in 0005): when a new
@@ -1606,25 +1628,28 @@ with `kind_enum.create(op.get_bind(), checkfirst=True)`, then use
 
 ### Re-seeding prod
 
+Run inside the deployed backend container with its database env configured.
+
 ```bash
-railway run bash backend/scripts/hydrate_initial_data.sh
-# or one race
-railway run python -m app.etl hydrate --year 2024 --gp "Bahrain Grand Prix" --session R
-railway run python -m app.etl refresh-stats --season 2024
-# pre-warm telemetry cache
-railway run python -m app.etl fetch-telemetry --session-id 73
+cd /app/backend
+bash scripts/hydrate_initial_data.sh 'Australian Grand Prix'
+python -m app.etl hydrate --year 2026 --gp 'Australian Grand Prix' --session Q
+python -m app.etl refresh-stats --season 2026
+# Replace 4 with the hydrated session ID from the CLI output.
+python -m app.etl fetch-telemetry --session-id 4
 ```
 
 ---
 
 ## Roadmap — not yet shipped
 
-Honest disclosure so reviewers know what's deferred, not broken.
-
+- **Web Mystery Driver prediction** — Streamlit supports prediction and
+  SHAP explanations. The Next.js screen exposes model metrics and leaves
+  the prediction controls disabled until a prediction API is available.
 - **GraphQL `Query.me` + `Mutation.saveAnalysis`** — REST `/me/*` covers
   this fully today; GraphQL bindings can land additively.
-- **Playwright web smoke tests** — Phase 12 deferred them; current web
-  CI relies on `next build` succeeding as the smoke.
+- **Playwright web smoke tests in CI** — the web workflow currently checks
+  type-checking, lint, and the production build.
 - **Rate limiter is in-memory, per process** — with N uvicorn workers a
   client can get up to N× the limit; a Redis backend would make it exact
   and unblock multi-instance scaling. The pipeline job lock is likewise
@@ -1635,7 +1660,7 @@ Honest disclosure so reviewers know what's deferred, not broken.
 
 ---
 
-## Credits & license
+## Credits
 
 **Data sources**
 - [OpenF1](https://openf1.org) — live + historical race telemetry REST API
@@ -1651,22 +1676,14 @@ Honest disclosure so reviewers know what's deferred, not broken.
 - Typography: [Space Grotesk](https://fonts.google.com/specimen/Space+Grotesk)
 - Brand red: `#E8002D` (F1)
 
-**License**
-- MIT — see [LICENSE](LICENSE) if present; otherwise treat the repo as
-  MIT-licensed source available for portfolio review.
-
 ---
 
 ## Legacy Streamlit dashboard
 
-The full original README — Streamlit visual tour, MCP server tools,
-Google Drive OAuth setup, ML pipeline details — is preserved in git
-history before the Phase 12 rewrite. If you need:
+The standalone dashboard includes Driver Radar, the interactive Mystery
+Driver classifier, Race Dashboard, and Pipeline. Install the root
+requirements and run `streamlit run streamlit_app.py` in the root environment.
 
-- **Streamlit tab-by-tab feature reference** (Driver Radar, Mystery
-  Driver, Race Dashboard, Pipeline) → `git log --diff-filter=D -- README.md`
-  to locate the pre-rewrite revision, or run `streamlit run streamlit_app.py`
-  and explore the UI directly.
 - **MCP server details** — see [mcp/server.py](mcp/server.py) and the
   inline docstrings. Four tools: `list_sessions`, `list_drivers`,
   `get_fastest_lap_data`, `get_channel_comparison`. Run with
@@ -1674,9 +1691,9 @@ history before the Phase 12 rewrite. If you need:
   `npx @modelcontextprotocol/inspector python mcp/server.py`.
 - **Google Drive artifact persistence** — see
   [src/drive_sync.py](src/drive_sync.py). OAuth 2.0 with `drive.file`
-  scope (least-privilege). Tokens at `data/.google_token.json`. Files
-  synced: dataset.parquet, model joblibs, metrics.json, confusion
-  matrix HTML, SHAP PNG, llm_audit.jsonl.
+  scope. Tokens are stored locally in `data/.google_token.json`. The sync
+  covers the dataset, dataset metadata, circuit geometry, model artifacts,
+  evaluation figures, and the legacy LLM audit log.
 - **ML training pipeline** — `python src/pipeline.py` to extract
   features from a FastF1 session; `python src/model.py` to train the
   XGBoost classifier with 5-fold stratified CV.
