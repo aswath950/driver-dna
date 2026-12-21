@@ -273,18 +273,13 @@ def test_ghost_lap_gap_is_sector_anchored(
             "VALUES (:s, :d, 3, 77000, 26600, 28600, 21800, false, false)"
         ), {"s": sid, "d": drv_b})
         # Serve both laps from the telemetry cache, so the official sectors come
-        # from lap_times (a live fetch would take them from OpenF1's /laps).
+        # from lap_times (a live fetch would take them from OpenF1's /laps). The
+        # cached samples are the ones the mocked /car_data would serve.
         for did, car in ((drv_a, _CAR_A), (drv_b, _CAR_B)):
-            start = datetime(2099, 4, 1, 15, 3, tzinfo=UTC)
-            n = 800  # 100 ms samples spanning the lap and a little beyond
+            rows = _make_car_data(car)
             samples = {
-                "dates": [(start + timedelta(milliseconds=100 * i)).isoformat() for i in range(n)],
-                "speed": [250.0 + (car % 3) * 10] * n,
-                "throttle": [100.0] * n,
-                "brake": [0.0] * n,
-                "rpm": [12000.0] * n,
-                "n_gear": [7.0] * n,
-                "drs": [0.0] * n,
+                "dates": [r["date"] for r in rows],
+                **{col: [r[col] for r in rows] for col in ("speed", "throttle", "brake", "rpm", "n_gear", "drs")},
             }
             conn.execute(sa.text(
                 "INSERT INTO car_telemetry (session_id, driver_id, lap_number, lap_duration, samples) "
