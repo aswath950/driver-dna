@@ -150,6 +150,9 @@ pub fn lap_positions(
     let mut dist = Vec::with_capacity(knot_t.len());
     let mut total = 0.0;
     dist.push(total);
+    // Not `f64::midpoint`: it rounds differently, and this must match NumPy's
+    // `0.5 * (a + b) * dt` bit for bit.
+    #[allow(clippy::manual_midpoint)]
     for k in 1..knot_t.len() {
         total += 0.5 * (knot_v[k] + knot_v[k - 1]) * (knot_t[k] - knot_t[k - 1]);
         dist.push(total);

@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn linspace_ends_on_one() {
-        assert!(linspace_unit(0).is_empty());
+        assert_eq!(linspace_unit(0), Vec::<f64>::new());
         assert_eq!(linspace_unit(1), vec![0.0]);
         assert_eq!(linspace_unit(3), vec![0.0, 0.5, 1.0]);
         assert_eq!(linspace_unit(7).last(), Some(&1.0));
