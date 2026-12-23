@@ -45,12 +45,13 @@ mod numeric;
 mod positions;
 mod refine;
 mod resample;
-mod time;
 
 pub use positions::{LapPositions, LapTiming, lap_positions};
 pub use refine::{LapRecord, refine_lap_start};
 pub use resample::{CarData, LapInput, LengthMismatch, ResampledLap, resample_lap, resample_laps};
-pub use time::Timestamp;
+// `Timestamp` now lives in the shared `f1_time` crate, so the OpenF1 client and
+// the race engine use the same type. Re-exporting it keeps this crate's API as it was.
+pub use f1_time::Timestamp;
 
 /// Consecutive laps run back to back when the next lap starts within this many
 /// seconds of the previous lap's start plus its official duration.

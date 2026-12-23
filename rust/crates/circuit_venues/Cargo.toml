@@ -1,0 +1,18 @@
+[package]
+name = "circuit_venues"
+version = "0.1.0"
+description = "Resolve an F1 session to its circuit entry in data/circuits.json by venue (Rust port of src/circuit_venues.py)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Reads data/circuits.json into typed structs.
+serde = { workspace = true }
+serde_json = { workspace = true }
+# A map that keeps the file's order, like a Python dict. The resolver returns
+# the *first* entry with a matching circuit_key, so order matters.
+indexmap = { workspace = true }
+
+[lints]
+workspace = true
