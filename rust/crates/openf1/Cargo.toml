@@ -1,4 +1,24 @@
 [package]
 name = "openf1"
 version = "0.1.0"
+description = "Client for the OpenF1 REST API with typed rows (Rust port of src/openf1.py)."
 edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+f1_time = { path = "../f1_time" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# A logging *facade*: the library calls `log::warn!`, and the application picks
+# where the messages go (env_logger, tracing, ...), like Python's `logging`.
+log = { workspace = true }
+# Blocking HTTP client used by the default transport. Small, no async runtime.
+ureq = { workspace = true }
+
+[dev-dependencies]
+# The golden tests read the fixture JSON written by the Python generator.
+serde = { workspace = true }
+
+[lints]
+workspace = true

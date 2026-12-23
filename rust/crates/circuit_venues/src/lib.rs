@@ -155,8 +155,7 @@ pub fn coerce_circuit_key(value: &serde_json::Value) -> Option<i64> {
                 // zero like `int()`; the range check stands in for Python's
                 // unbounded ints, which an i64 can't hold.
                 let f = n.as_f64()?.trunc();
-                (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&f)
-                    .then_some(f as i64)
+                (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&f).then_some(f as i64)
             }
         }
         Value::String(s) => parse_python_int(s),
