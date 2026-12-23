@@ -13,6 +13,7 @@ the Python original.
 | [`openf1`](crates/openf1) | `src/openf1.py` | Done, same requests, retries and rows on 49 golden calls (made-up responses) |
 | [`race_engine`](crates/race_engine) | `src/race_engine.py` | Done, matches Python bit for bit on a synthetic race (17,482 values) |
 | [`f1_time`](crates/f1_time) | (shared) | The `Timestamp` type every crate uses, with ISO 8601 parsing |
+| [`backend`](crates/backend) | `backend/` (FastAPI), race analysis and lap comparison routes | Serves the 4 race analysis routes and the compare chart; same answers as Python on 57 requests over a made-up race. Forwards everything else to Python |
 
 How the crates depend on each other:
 
@@ -21,7 +22,18 @@ f1_time  <-  lap_alignment
          <-  openf1          (HTTP via ureq)
          <-  race_engine
 circuit_venues               (stands alone; reads data/circuits.json)
+
+lap_alignment, race_engine  <-  backend   (axum web server over Postgres)
 ```
+
+### backend
+
+A web server that answers the Python backend's REST API from the same
+Postgres database and runs beside it. It serves the race analysis routes and
+the lap comparison chart itself and forwards every other request to the
+Python backend, so the Next.js app can point at it by changing its API base
+URL. See [crates/backend/README.md](crates/backend/README.md) for how to run
+it and what it serves.
 
 ### lap_alignment
 
@@ -125,7 +137,9 @@ cd rust && cargo test
 
 CI (`.github/workflows/rust-ci.yml`) runs every generator with `--check`, so
 it fails if a committed fixture no longer matches its Python module, then runs
-`cargo fmt`, `cargo clippy` and `cargo test`.
+`cargo fmt`, `cargo clippy` and `cargo test`. A second job checks the web
+backend against the Python backend on a Postgres database
+(`scripts/backend_parity.py`).
 
 ### lap_alignment cases
 

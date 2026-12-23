@@ -12,6 +12,7 @@ on:
       - "src/openf1.py"
       - "src/race_engine.py"
       - "data/circuits.json"
+      - "backend/**"
       - ".github/workflows/rust-ci.yml"
   pull_request:
     paths:
@@ -21,6 +22,7 @@ on:
       - "src/openf1.py"
       - "src/race_engine.py"
       - "data/circuits.json"
+      - "backend/**"
       - ".github/workflows/rust-ci.yml"
 
 jobs:
@@ -73,3 +75,65 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace --locked -- --nocapture
+
+  backend-parity:
+    name: Rust backend vs Python backend
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dna
+          POSTGRES_PASSWORD: dna
+          POSTGRES_DB: driver_dna
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dna"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://dna:dna@localhost:5432/driver_dna
+      DATABASE_URL_SYNC: postgresql+psycopg://dna:dna@localhost:5432/driver_dna
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # What the FastAPI app imports at startup, at the versions requirements.txt pins.
+      - name: Install the Python backend's dependencies
+        run: >-
+          pip install "fastapi>=0.115" "uvicorn>=0.30" "strawberry-graphql[fastapi]>=0.220"
+          "sqlalchemy[asyncio]>=2.0" asyncpg "psycopg[binary]" alembic pydantic pydantic-settings
+          structlog httpx python-multipart python-ulid "pandas==2.3.3" "numpy==2.3.5"
+          "requests==2.33.1" scipy "plotly==6.6.0" "openai==2.31.0"
+
+      - name: Plotly template asset matches Plotly
+        run: python rust/scripts/plotly_template.py --check
+
+      - name: Apply the database migrations
+        working-directory: backend
+        run: alembic upgrade head
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: cargo-parity-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Build the Rust backend
+        working-directory: rust
+        run: cargo build -p backend --locked
+
+      - name: Same answers from both backends
+        working-directory: rust
+        run: python scripts/backend_parity.py --rust-bin target/debug/driver-dna-backend

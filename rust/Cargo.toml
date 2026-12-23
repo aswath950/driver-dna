@@ -11,6 +11,7 @@ members = [
     "crates/circuit_venues",
     "crates/openf1",
     "crates/race_engine",
+    "crates/backend",
 ]
 
 # Settings every member crate inherits with `edition.workspace = true` etc.
@@ -28,6 +29,17 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 indexmap = { version = "2", features = ["serde"] }
 log = "0.4"
 ureq = "3"
+# The web backend (crates/backend).
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["cors"] }
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "json", "derive", "tls-rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+ulid = "3"
+base64 = "0.23"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"
