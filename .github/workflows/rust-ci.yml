@@ -1,6 +1,6 @@
 name: Rust CI
 
-# Runs only when the Rust code, its golden fixtures or the Python module they
+# Runs only when the Rust code, its golden fixtures or the Python modules they
 # are checked against change.
 on:
   push:
@@ -8,11 +8,19 @@ on:
     paths:
       - "rust/**"
       - "src/lap_alignment.py"
+      - "src/circuit_venues.py"
+      - "src/openf1.py"
+      - "src/race_engine.py"
+      - "data/circuits.json"
       - ".github/workflows/rust-ci.yml"
   pull_request:
     paths:
       - "rust/**"
       - "src/lap_alignment.py"
+      - "src/circuit_venues.py"
+      - "src/openf1.py"
+      - "src/race_engine.py"
+      - "data/circuits.json"
       - ".github/workflows/rust-ci.yml"
 
 jobs:
@@ -30,16 +38,20 @@ jobs:
         with:
           python-version: "3.13"
 
-      # Only numpy and pandas are needed to run src/lap_alignment.py, at the
-      # versions requirements.txt pins.
-      - name: Install numpy and pandas
-        run: pip install "numpy==2.3.5" "pandas==2.3.3"
+      # Only numpy, pandas and requests are needed to run the ported Python
+      # modules, at the versions requirements.txt pins.
+      - name: Install numpy, pandas and requests
+        run: pip install "numpy==2.3.5" "pandas==2.3.3" "requests==2.33.1"
 
-      # Re-runs the Python code on the sample laps. Fails if its output no
-      # longer matches the committed fixtures, so a change to the Python module
+      # Re-runs the Python code on the sample inputs. Fails if its output no
+      # longer matches the committed fixtures, so a change to a Python module
       # can't silently leave the Rust tests checking old numbers.
-      - name: Golden fixtures match the Python module
-        run: python scripts/generate_golden.py --check
+      - name: Golden fixtures match the Python modules
+        run: |
+          python scripts/generate_golden.py --check
+          python scripts/golden_circuit_venues.py --check
+          python scripts/golden_openf1.py --check
+          python scripts/golden_race_engine.py --check
 
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -57,7 +69,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Tests
-        run: cargo test --locked -- --nocapture
+        run: cargo test --workspace --locked -- --nocapture
