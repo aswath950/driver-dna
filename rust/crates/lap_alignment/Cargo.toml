@@ -1,0 +1,19 @@
+[package]
+name = "lap_alignment"
+version = "0.1.0"
+description = "Places a lap's telemetry samples along the lap so two laps can be compared at the same point on track (Rust port of src/lap_alignment.py)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+# The library itself has no dependencies: plain std is enough for the maths.
+
+[dev-dependencies]
+# Only the golden tests read JSON fixtures written by the Python generator.
+# `float_roundtrip` makes serde_json parse every float to the exact same bits
+# Python printed, so a mismatch is always a real difference in the maths.
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

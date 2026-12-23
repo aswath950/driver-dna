@@ -1,0 +1,63 @@
+name: Rust CI
+
+# Runs only when the Rust code, its golden fixtures or the Python module they
+# are checked against change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/**"
+      - "src/lap_alignment.py"
+      - ".github/workflows/rust-ci.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - "src/lap_alignment.py"
+      - ".github/workflows/rust-ci.yml"
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, golden tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # Only numpy and pandas are needed to run src/lap_alignment.py, at the
+      # versions requirements.txt pins.
+      - name: Install numpy and pandas
+        run: pip install "numpy==2.3.5" "pandas==2.3.3"
+
+      # Re-runs the Python code on the sample laps. Fails if its output no
+      # longer matches the committed fixtures, so a change to the Python module
+      # can't silently leave the Rust tests checking old numbers.
+      - name: Golden fixtures match the Python module
+        run: python scripts/generate_golden.py --check
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked -- --nocapture
