@@ -1,4 +1,18 @@
 [package]
 name = "race_engine"
 version = "0.1.0"
+description = "Race pace analysis, undercut detection and finishing-order projection (Rust port of src/race_engine.py)."
 edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+f1_time = { path = "../f1_time" }
+
+[dev-dependencies]
+# The golden tests read the fixture JSON written by the Python generator.
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
