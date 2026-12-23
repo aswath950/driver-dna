@@ -6,14 +6,17 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
-# The library itself has no dependencies: plain std is enough for the maths.
+# Plain std is enough for the maths; the only dependency is the workspace's own
+# timestamp type, shared with the other crates.
+[dependencies]
+f1_time = { path = "../f1_time" }
 
 [dev-dependencies]
 # Only the golden tests read JSON fixtures written by the Python generator.
 # `float_roundtrip` makes serde_json parse every float to the exact same bits
 # Python printed, so a mismatch is always a real difference in the maths.
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

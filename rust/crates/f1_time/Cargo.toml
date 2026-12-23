@@ -1,0 +1,12 @@
+[package]
+name = "f1_time"
+version = "0.1.0"
+description = "A microsecond UTC timestamp with ISO 8601 parsing, shared by the Driver DNA Rust crates."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+# No dependencies: the calendar maths is a few lines of integer arithmetic.
+
+[lints]
+workspace = true

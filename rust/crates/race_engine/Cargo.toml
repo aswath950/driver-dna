@@ -1,0 +1,4 @@
+[package]
+name = "race_engine"
+version = "0.1.0"
+edition.workspace = true
