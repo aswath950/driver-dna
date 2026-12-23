@@ -1,0 +1,27 @@
+# Cargo workspace for the Rust version of Driver DNA.
+#
+# A workspace groups several crates (Rust packages) that share one
+# Cargo.lock and one target/ build folder. Each module we port from Python
+# becomes its own crate under crates/, so it can be built and tested alone.
+[workspace]
+resolver = "3"
+members = ["crates/lap_alignment"]
+
+# Settings every member crate inherits with `edition.workspace = true` etc.
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
+repository = "https://github.com/aswath950/driver-dna"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Casting usize -> f64 is routine in numeric code and loses nothing at our sizes.
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+float_cmp = "allow"
+# Docs name NumPy, pandas and OpenF1 in plain prose.
+doc_markdown = "allow"
